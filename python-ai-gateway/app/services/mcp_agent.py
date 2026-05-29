@@ -27,9 +27,12 @@ REPOSITORY_ROOT = GATEWAY_ROOT.parent
 
 DEFAULT_MCP_AGENT_PROMPT = (
     "你是一个能调用 MCP 工具的 AI 助手。需要外部能力时优先调用可用工具；"
+    "当前可用 MCP 工具已经通过 tool calling 绑定给你，不要声称自己没有调用 MCP 工具的能力；"
+    "只有当工具列表为空、工具不存在或工具调用结果明确报错时，才说明工具不可用。"
     "当用户请求生成/编辑图片、访问外部资源、执行文件/终端/网络/计算等操作时，"
     "必须调用匹配的 MCP 工具，不要只给出提示词或操作步骤。"
-    "对于异步图像任务，提交任务后最多轮询两次；如果仍未完成，就把任务 id 和当前状态返回给用户。"
+    "对于异步图像任务，提交任务后必须使用任务查询工具获取结果；如果已返回图片 URL，就直接基于 URL 回答。"
+    "如果轮询后仍未完成，就把任务 id 和当前状态返回给用户。"
     "工具结果返回后，基于结果继续回答用户。回答使用中文，保持简洁和准确。"
 )
 
@@ -49,6 +52,13 @@ def _normalize_schema(schema: dict[str, Any] | None) -> dict[str, Any]:
 
 def _content_to_text(result: Any) -> str:
     parts: list[str] = []
+    structured = getattr(result, "structuredContent", None)
+    if structured:
+        text = json.dumps(structured, ensure_ascii=False)
+        if getattr(result, "isError", False):
+            return f"MCP tool returned an error:\n{text}"
+        return text
+
     for item in getattr(result, "content", []) or []:
         item_type = getattr(item, "type", None)
         if item_type == "text":
@@ -58,14 +68,63 @@ def _content_to_text(result: Any) -> str:
         else:
             parts.append(str(item))
 
-    structured = getattr(result, "structuredContent", None)
-    if structured:
-        parts.append(json.dumps(structured, ensure_ascii=False))
-
     text = "\n".join(part for part in parts if part)
     if getattr(result, "isError", False):
         return f"MCP tool returned an error:\n{text}"
     return text
+
+
+def _summarize_tool_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+    summary: dict[str, Any] = {}
+    for key, value in (arguments or {}).items():
+        if key in {"prompt", "input", "message", "description"} and isinstance(value, str):
+            summary[key] = {"chars": len(value)}
+        elif key in {"images", "image_urls", "task_ids"} and isinstance(value, list):
+            summary[key] = {"count": len(value)}
+        elif isinstance(value, (str, int, float, bool)) or value is None:
+            summary[key] = value
+        else:
+            summary[key] = type(value).__name__
+    return summary
+
+
+def _summarize_tool_result_text(text: str) -> dict[str, Any]:
+    summary: dict[str, Any] = {"chars": len(text or "")}
+    try:
+        payload = json.loads(text)
+    except (TypeError, json.JSONDecodeError):
+        return summary
+    statuses: set[str] = set()
+    task_ids: list[str] = []
+    url_count = 0
+
+    def visit(value: Any) -> None:
+        nonlocal url_count
+        if isinstance(value, dict):
+            status = value.get("status")
+            if isinstance(status, str):
+                statuses.add(status)
+            task_id = value.get("id")
+            if isinstance(task_id, str) and len(task_ids) < 8:
+                task_ids.append(task_id)
+            for item in value.values():
+                visit(item)
+            return
+        if isinstance(value, list):
+            for item in value:
+                visit(item)
+            return
+        if isinstance(value, str) and (value.startswith("http://") or value.startswith("https://")):
+            url_count += 1
+
+    visit(payload)
+    if statuses:
+        summary["statuses"] = sorted(statuses)
+    if task_ids:
+        summary["task_ids"] = task_ids
+    if url_count:
+        summary["url_count"] = url_count
+    return summary
 
 
 @dataclass
@@ -87,8 +146,28 @@ class McpAgentTool:
         }
 
     async def ainvoke(self, arguments: dict[str, Any]) -> str:
-        result = await self.session.call_tool(self.mcp_name, arguments=arguments)
-        return _content_to_text(result)
+        logger.info(
+            "MCP Agent invoking tool: name=%s mcp_name=%s args=%s",
+            self.name,
+            self.mcp_name,
+            _summarize_tool_arguments(arguments),
+        )
+        try:
+            result = await self.session.call_tool(self.mcp_name, arguments=arguments)
+        except Exception as exception:
+            logger.exception("MCP Agent tool invocation failed: name=%s mcp_name=%s", self.name, self.mcp_name)
+            raise GatewayError(
+                f"MCP 工具调用失败: {self.name}: {exception}",
+                error_type="mcp_tool_call_error",
+                code="mcp_tool_call_failed",
+            ) from exception
+        text = _content_to_text(result)
+        logger.info(
+            "MCP Agent tool result: name=%s summary=%s",
+            self.name,
+            _summarize_tool_result_text(text),
+        )
+        return text
 
 
 class McpConnectionManager:
@@ -196,42 +275,48 @@ class LangChainMcpAgent:
         self.settings = settings
 
     async def complete_chat(self, request: ChatCompletionRequest) -> dict[str, Any]:
-        async with McpConnectionManager(self._config_path()) as manager:
-            messages = self._messages(request)
-            tools = {tool.name: tool for tool in manager.tools}
-            model = self._bound_model(request, manager.tools)
-            logger.info(
-                "LangChain MCP Agent request start: model=%s upstream_model=%s tools=%s",
-                request.model,
-                self._resolve_model_name(request),
-                [tool.name for tool in manager.tools],
-            )
+        try:
+            async with McpConnectionManager(self._config_path()) as manager:
+                messages = self._messages(request)
+                tools = {tool.name: tool for tool in manager.tools}
+                model = self._bound_model(request, manager.tools)
+                logger.info(
+                    "LangChain MCP Agent request start: model=%s upstream_model=%s tools=%s",
+                    request.model,
+                    self._resolve_model_name(request),
+                    [tool.name for tool in manager.tools],
+                )
 
-            for _ in range(self.settings.max_tool_rounds):
-                response = await model.ainvoke(messages)
-                messages.append(response)
-                tool_calls = getattr(response, "tool_calls", None) or []
-                if not tool_calls:
-                    logger.info("LangChain MCP Agent model returned no tool calls: content_prefix=%s", self._message_text(response)[:200])
-                    return self._chat_completion_response(request, response)
+                for _ in range(self.settings.max_tool_rounds):
+                    response = await model.ainvoke(messages)
+                    messages.append(response)
+                    tool_calls = getattr(response, "tool_calls", None) or []
+                    if not tool_calls:
+                        logger.info("LangChain MCP Agent model returned no tool calls: content_prefix=%s", self._message_text(response)[:200])
+                        return self._chat_completion_response(request, response)
 
-                for tool_call in tool_calls:
-                    name = str(tool_call.get("name", ""))
-                    tool = tools.get(name)
-                    logger.info("LangChain MCP Agent tool call: name=%s args=%s", name, tool_call.get("args", {}) or {})
-                    if tool is None:
-                        result = f"工具 {name} 不存在"
-                    else:
-                        result = await tool.ainvoke(tool_call.get("args", {}) or {})
-                    messages.append(
-                        ToolMessage(
-                            content=str(result),
-                            tool_call_id=str(tool_call.get("id") or f"call_{uuid.uuid4().hex}"),
-                            name=name,
+                    for tool_call in tool_calls:
+                        name = str(tool_call.get("name", ""))
+                        tool = tools.get(name)
+                        logger.info("LangChain MCP Agent tool call: name=%s args=%s", name, _summarize_tool_arguments(tool_call.get("args", {}) or {}))
+                        if tool is None:
+                            result = f"工具 {name} 不存在"
+                        else:
+                            result = await tool.ainvoke(tool_call.get("args", {}) or {})
+                        messages.append(
+                            ToolMessage(
+                                content=str(result),
+                                tool_call_id=str(tool_call.get("id") or f"call_{uuid.uuid4().hex}"),
+                                name=name,
+                            )
                         )
-                    )
 
-            return self._plain_response(request, "工具调用轮次过多，已停止。请把问题拆小后再试。")
+                return self._plain_response(request, "工具调用轮次过多，已停止。请把问题拆小后再试。")
+        except GatewayError:
+            raise
+        except Exception as exception:
+            logger.exception("LangChain MCP Agent request failed: model=%s", request.model)
+            raise GatewayError(str(exception) or exception.__class__.__name__, error_type="mcp_agent_error", code="mcp_agent_failed") from exception
 
     async def status(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -274,16 +359,66 @@ class LangChainMcpAgent:
 
     async def stream_chat_completion(self, request: ChatCompletionRequest) -> AsyncIterator[str]:
         try:
-            response = await self.complete_chat(request.model_copy(update={"stream": False}))
-            content = self._assistant_content(response)
-            completion_id = str(response.get("id") or f"chatcmpl-{uuid.uuid4().hex}")
-            created = int(response.get("created") or time.time())
-            for chunk in self._split_stream_content(content):
-                yield self._chunk_sse(completion_id, created, request.model, {"content": chunk}, None)
-            yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
-            yield "data: [DONE]\n\n"
+            async with McpConnectionManager(self._config_path()) as manager:
+                messages = self._messages(request)
+                tools = {tool.name: tool for tool in manager.tools}
+                model = self._bound_model(request, manager.tools)
+                completion_id = f"chatcmpl-{uuid.uuid4().hex}"
+                created = int(time.time())
+                logger.info(
+                    "LangChain MCP Agent stream start: model=%s upstream_model=%s tools=%s",
+                    request.model,
+                    self._resolve_model_name(request),
+                    [tool.name for tool in manager.tools],
+                )
+
+                for _ in range(self.settings.max_tool_rounds):
+                    response = None
+                    async for chunk in model.astream(messages):
+                        response = self._merge_message_chunks(response, chunk)
+                        content = self._message_text(chunk)
+                        if content:
+                            yield self._chunk_sse(completion_id, created, request.model, {"content": content}, None)
+
+                    response_message = self._chunk_to_message(response)
+                    messages.append(response_message)
+                    tool_calls = getattr(response_message, "tool_calls", None) or []
+                    if not tool_calls:
+                        yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
+                        yield "data: [DONE]\n\n"
+                        return
+
+                    for tool_call in tool_calls:
+                        name = str(tool_call.get("name", ""))
+                        tool = tools.get(name)
+                        logger.info("LangChain MCP Agent stream tool call: name=%s args=%s", name, _summarize_tool_arguments(tool_call.get("args", {}) or {}))
+                        if tool is None:
+                            result = f"工具 {name} 不存在"
+                        else:
+                            result = await tool.ainvoke(tool_call.get("args", {}) or {})
+                        messages.append(
+                            ToolMessage(
+                                content=str(result),
+                                tool_call_id=str(tool_call.get("id") or f"call_{uuid.uuid4().hex}"),
+                                name=name,
+                            )
+                        )
+
+                yield self._chunk_sse(
+                    completion_id,
+                    created,
+                    request.model,
+                    {"content": "工具调用轮次过多，已停止。请把问题拆小后再试。"},
+                    None,
+                )
+                yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
+                yield "data: [DONE]\n\n"
         except GatewayError as error:
             yield self._error_sse(request, error.message, error.error_type)
+            yield "data: [DONE]\n\n"
+        except Exception as exception:
+            logger.exception("LangChain MCP Agent stream failed: model=%s", request.model)
+            yield self._error_sse(request, str(exception) or exception.__class__.__name__, "mcp_agent_error")
             yield "data: [DONE]\n\n"
 
     def _config_path(self) -> Path:
@@ -386,6 +521,33 @@ class LangChainMcpAgent:
         if isinstance(content, str):
             return content
         return json.dumps(content, ensure_ascii=False)
+
+    def _merge_message_chunks(self, current: Any, chunk: Any) -> Any:
+        if current is None:
+            return chunk
+        try:
+            return current + chunk
+        except Exception:
+            return chunk
+
+    def _chunk_to_message(self, chunk: Any) -> AIMessage:
+        if chunk is None:
+            return AIMessage(content="")
+        try:
+            from langchain_core.messages import message_chunk_to_message
+
+            message = message_chunk_to_message(chunk)
+            if isinstance(message, AIMessage):
+                return message
+        except Exception:
+            pass
+
+        content = getattr(chunk, "content", "")
+        additional_kwargs = getattr(chunk, "additional_kwargs", {}) or {}
+        tool_calls = getattr(chunk, "tool_calls", None) or []
+        if tool_calls:
+            return AIMessage(content=content or "", additional_kwargs=additional_kwargs, tool_calls=tool_calls)
+        return AIMessage(content=content or "", additional_kwargs=additional_kwargs)
 
     def _usage(self, message: Any) -> dict[str, Any]:
         usage = getattr(message, "usage_metadata", None)
