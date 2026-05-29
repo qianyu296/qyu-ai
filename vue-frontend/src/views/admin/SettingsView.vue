@@ -209,6 +209,12 @@ function createDefaultConfig(): AdminConfig {
     SMTP_FROM_NAME: 'QYU.AI',
     SMTP_SSL: false,
     SMTP_STARTTLS: true,
+    MODEL_GATEWAY_CLIENT: 'native',
+    PYTHON_AI_GATEWAY_BASE_URL: 'http://localhost:8001',
+    PYTHON_AI_GATEWAY_API_KEY: '',
+    PYTHON_AI_GATEWAY_CONNECT_TIMEOUT_MS: 5000,
+    PYTHON_AI_GATEWAY_READ_TIMEOUT_MS: 120000,
+    PYTHON_AI_GATEWAY_FALLBACK_TO_NATIVE: true,
   }
 }
 
@@ -266,6 +272,12 @@ function normalizeAdminConfig(payload?: Partial<AdminConfig> | null): AdminConfi
     SMTP_FROM_NAME: payload?.SMTP_FROM_NAME ?? 'QYU.AI',
     SMTP_SSL: payload?.SMTP_SSL ?? defaults.SMTP_SSL,
     SMTP_STARTTLS: payload?.SMTP_STARTTLS ?? defaults.SMTP_STARTTLS,
+    MODEL_GATEWAY_CLIENT: payload?.MODEL_GATEWAY_CLIENT ?? defaults.MODEL_GATEWAY_CLIENT,
+    PYTHON_AI_GATEWAY_BASE_URL: payload?.PYTHON_AI_GATEWAY_BASE_URL ?? defaults.PYTHON_AI_GATEWAY_BASE_URL,
+    PYTHON_AI_GATEWAY_API_KEY: payload?.PYTHON_AI_GATEWAY_API_KEY ?? '',
+    PYTHON_AI_GATEWAY_CONNECT_TIMEOUT_MS: payload?.PYTHON_AI_GATEWAY_CONNECT_TIMEOUT_MS ?? defaults.PYTHON_AI_GATEWAY_CONNECT_TIMEOUT_MS,
+    PYTHON_AI_GATEWAY_READ_TIMEOUT_MS: payload?.PYTHON_AI_GATEWAY_READ_TIMEOUT_MS ?? defaults.PYTHON_AI_GATEWAY_READ_TIMEOUT_MS,
+    PYTHON_AI_GATEWAY_FALLBACK_TO_NATIVE: payload?.PYTHON_AI_GATEWAY_FALLBACK_TO_NATIVE ?? defaults.PYTHON_AI_GATEWAY_FALLBACK_TO_NATIVE,
   }
 }
 
@@ -281,6 +293,8 @@ function buildPayload() {
     PENDING_USER_OVERLAY_TITLE: toNullableString(form.value.PENDING_USER_OVERLAY_TITLE),
     PENDING_USER_OVERLAY_CONTENT: toNullableString(form.value.PENDING_USER_OVERLAY_CONTENT),
     RESPONSE_WATERMARK: toNullableString(form.value.RESPONSE_WATERMARK),
+    PYTHON_AI_GATEWAY_BASE_URL: form.value.PYTHON_AI_GATEWAY_BASE_URL?.trim() || '',
+    PYTHON_AI_GATEWAY_API_KEY: form.value.PYTHON_AI_GATEWAY_API_KEY?.trim() || '',
   } satisfies AdminConfig
 }
 
@@ -459,6 +473,13 @@ const retrievalProviderOptions = [
 
 const embeddingEngineOptions = [
   { label: 'OpenAI Compatible', value: 'openai' },
+]
+
+const modelGatewayClientOptions = [
+  { label: 'Native Java', value: 'native' },
+  { label: 'FastAPI Python', value: 'python' },
+  { label: 'LangChain4j', value: 'langchain4j' },
+  { label: 'Hybrid', value: 'hybrid' },
 ]
 
 const embeddingUpstreamOptions = computed(() => [
@@ -1164,6 +1185,70 @@ watch(
                     class="w-full rounded-xl bg-gray-50 px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-900 dark:text-gray-100"
                     :placeholder="t('adminSettings.responseWatermarkPlaceholder')"
                   ></textarea>
+                </div>
+
+                <div>
+                  <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">模型调用通道</div>
+                  <div class="rounded-2xl border border-gray-200 bg-gray-50 p-4 dark:border-gray-800 dark:bg-gray-900/60">
+                    <div class="grid gap-4 md:grid-cols-2">
+                      <label class="block">
+                        <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">当前通道</div>
+                        <AppSelect v-model="form.MODEL_GATEWAY_CLIENT" :options="modelGatewayClientOptions" />
+                        <div class="mt-2 text-xs text-gray-500 dark:text-gray-400">
+                          保存后立即影响后端模型调用路径；前端聊天接口保持不变。
+                        </div>
+                      </label>
+
+                      <label class="flex items-end">
+                        <span class="flex w-full items-center gap-2 rounded-xl bg-white px-4 py-3 text-sm text-gray-700 dark:bg-gray-950 dark:text-gray-200">
+                          <input v-model="form.PYTHON_AI_GATEWAY_FALLBACK_TO_NATIVE" type="checkbox" class="h-4 w-4" />
+                          Python 网关失败时回退 Native
+                        </span>
+                      </label>
+
+                      <label class="block md:col-span-2">
+                        <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">FastAPI 网关地址</div>
+                        <input
+                          v-model="form.PYTHON_AI_GATEWAY_BASE_URL"
+                          type="text"
+                          class="w-full rounded-xl bg-white px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-950 dark:text-gray-100"
+                          placeholder="http://localhost:8001"
+                        />
+                      </label>
+
+                      <label class="block md:col-span-2">
+                        <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">内部服务 Token</div>
+                        <input
+                          v-model="form.PYTHON_AI_GATEWAY_API_KEY"
+                          type="password"
+                          class="w-full rounded-xl bg-white px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-950 dark:text-gray-100"
+                          placeholder="与 AI_GATEWAY_INTERNAL_TOKEN 保持一致；为空则不发送"
+                        />
+                      </label>
+
+                      <label class="block">
+                        <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">连接超时（ms）</div>
+                        <input
+                          v-model="form.PYTHON_AI_GATEWAY_CONNECT_TIMEOUT_MS"
+                          type="number"
+                          min="1000"
+                          step="500"
+                          class="w-full rounded-xl bg-white px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-950 dark:text-gray-100"
+                        />
+                      </label>
+
+                      <label class="block">
+                        <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">读取超时（ms）</div>
+                        <input
+                          v-model="form.PYTHON_AI_GATEWAY_READ_TIMEOUT_MS"
+                          type="number"
+                          min="1000"
+                          step="1000"
+                          class="w-full rounded-xl bg-white px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-950 dark:text-gray-100"
+                        />
+                      </label>
+                    </div>
+                  </div>
                 </div>
 
                 <div>
