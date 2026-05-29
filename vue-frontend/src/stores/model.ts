@@ -36,12 +36,24 @@ export const useModelStore = defineStore('model', () => {
           ? info.baseModelId
           : null
     )
+    const upstreamId = model.upstream_id ?? model.upstreamId ?? (
+      typeof info?.upstream_id === 'string'
+        ? info.upstream_id
+        : typeof info?.upstreamId === 'string'
+          ? info.upstreamId
+          : typeof params.upstream_id === 'string'
+            ? params.upstream_id
+            : typeof params.upstreamId === 'string'
+              ? params.upstreamId
+              : null
+    )
 
     return {
       ...model,
       owned_by: model.owned_by ?? model.provider,
       provider: model.provider ?? model.owned_by,
       base_model_id: baseModelId,
+      upstream_id: upstreamId,
       meta,
       params,
       is_active: model.is_active === true,

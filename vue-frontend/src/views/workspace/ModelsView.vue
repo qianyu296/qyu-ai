@@ -24,6 +24,8 @@ const PARAM_KEYS_HIDDEN_FROM_ADVANCED = [
   'base_url',
   'apiKey',
   'api_key',
+  'upstream_id',
+  'upstreamId',
   'context_window',
   'max_context_tokens',
   'max_tokens',
@@ -36,6 +38,7 @@ interface ModelFormState {
   id: string
   name: string
   provider: string
+  upstreamId: string
   baseModelId: string
   description: string
   profileImageUrl: string
@@ -109,6 +112,7 @@ function createEmptyForm(): ModelFormState {
     id: '',
     name: '',
     provider: 'openai',
+    upstreamId: '',
     baseModelId: '',
     description: '',
     profileImageUrl: '',
@@ -375,11 +379,19 @@ function fillForm(model: ModelAdminDetail) {
   const params = model.params ?? {}
   const baseUrl = resolvePreferredStringKey(params, ['baseUrl', 'base_url'], 'baseUrl')
   const apiKey = resolvePreferredStringKey(params, ['apiKey', 'api_key'], 'apiKey')
+  const upstreamId = typeof model.upstreamId === 'string' && model.upstreamId.trim()
+    ? model.upstreamId.trim()
+    : typeof params.upstream_id === 'string' && params.upstream_id.trim()
+      ? params.upstream_id.trim()
+      : typeof params.upstreamId === 'string' && params.upstreamId.trim()
+        ? params.upstreamId.trim()
+        : ''
 
   form.value = {
     id: model.id,
     name: model.name,
     provider: model.provider || 'openai',
+    upstreamId,
     baseModelId: model.baseModelId ?? '',
     description: String(model.description ?? meta.description ?? ''),
     profileImageUrl: String(model.profileImageUrl ?? meta.profile_image_url ?? ''),
@@ -398,6 +410,9 @@ function fillForm(model: ModelAdminDetail) {
     paramsText: prettyJson(omitKeys(params, PARAM_KEYS_HIDDEN_FROM_ADVANCED)),
     accessGrantsText: prettyJson(model.accessGrants ?? []),
     isActive: model.isActive !== false,
+  }
+  if (upstreamId) {
+    selectedUpstreamId.value = upstreamId
   }
 }
 
@@ -617,6 +632,13 @@ function buildPayload(): CreateModelAdminRequest {
     params[form.value.apiKeyParamKey] = form.value.apiKey.trim()
   }
 
+  delete params.upstream_id
+  delete params.upstreamId
+  const upstreamId = form.value.upstreamId.trim() || selectedUpstreamId.value.trim()
+  if (upstreamId) {
+    params.upstream_id = upstreamId
+  }
+
   assignNumericParam(params, 'context_window', form.value.contextWindow)
   assignNumericParam(params, 'max_context_tokens', form.value.maxContextTokens)
   assignNumericParam(params, 'max_tokens', form.value.maxTokens)
@@ -630,6 +652,7 @@ function buildPayload(): CreateModelAdminRequest {
     id: form.value.id.trim(),
     name: form.value.name.trim(),
     provider: form.value.provider.trim() || 'openai',
+    upstreamId: upstreamId || null,
     baseModelId: form.value.baseModelId.trim() || null,
     description: description || null,
     profileImageUrl: profileImageUrl || null,
@@ -858,6 +881,9 @@ function setTag(value: string) {
 
 function selectUpstream(id: string) {
   selectedUpstreamId.value = id
+  if (isEditorRoute.value) {
+    form.value.upstreamId = id
+  }
   isUpstreamSelectorOpen.value = false
 }
 

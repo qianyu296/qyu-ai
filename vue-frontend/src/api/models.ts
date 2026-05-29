@@ -13,6 +13,7 @@ import { apiClient } from './client'
 
 type RawModelAdminListItem = Partial<ModelAdminListItem> & {
   base_model_id?: string | null
+  upstream_id?: string | null
   is_active?: boolean
   active?: boolean
   updated_at?: number
@@ -21,6 +22,7 @@ type RawModelAdminListItem = Partial<ModelAdminListItem> & {
 
 type RawModelAdminDetail = Partial<ModelAdminDetail> & {
   base_model_id?: string | null
+  upstream_id?: string | null
   profile_image_url?: string | null
   access_grants?: unknown[]
   is_active?: boolean
@@ -86,6 +88,7 @@ function normalizeModelAdminListItem(item: RawModelAdminListItem): ModelAdminLis
     name: item.name ?? item.id ?? '',
     baseModelId: item.baseModelId ?? item.base_model_id ?? null,
     provider: item.provider ?? 'openai',
+    upstreamId: item.upstreamId ?? item.upstream_id ?? null,
     isActive: resolveActiveFlag(item),
     updatedAt: item.updatedAt ?? item.updated_at ?? 0,
     createdAt: item.createdAt ?? item.created_at ?? 0,
@@ -98,6 +101,7 @@ function normalizeModelAdminDetail(item: RawModelAdminDetail): ModelAdminDetail 
     baseModelId: item.baseModelId ?? item.base_model_id ?? null,
     name: item.name ?? item.id ?? '',
     provider: item.provider ?? 'openai',
+    upstreamId: item.upstreamId ?? item.upstream_id ?? null,
     description: item.description ?? null,
     profileImageUrl: item.profileImageUrl ?? item.profile_image_url ?? null,
     meta: item.meta ?? {},
@@ -153,6 +157,7 @@ function toModelAdminPayload(body: CreateModelAdminRequest | UpdateModelAdminReq
     base_model_id: body.baseModelId,
     name: body.name,
     provider: body.provider,
+    upstream_id: body.upstreamId,
     description: body.description,
     profile_image_url: body.profileImageUrl,
     meta: body.meta,

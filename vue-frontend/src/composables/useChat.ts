@@ -384,6 +384,10 @@ export function useChat() {
       params.base_model_id = model.base_model_id
     }
 
+    if (model?.upstream_id && params.upstream_id == null && params.upstreamId == null) {
+      params.upstream_id = model.upstream_id
+    }
+
     if (contextWindow) {
       params.context_window = contextWindow
       params.max_context_tokens = contextWindow

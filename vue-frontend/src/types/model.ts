@@ -24,11 +24,15 @@ export interface Model {
   external?: boolean
   connection_type?: string
   base_model_id?: string | null
+  upstream_id?: string | null
+  upstreamId?: string | null
   info?: {
     meta: ModelMeta
     params?: Record<string, unknown>
     baseModelId?: string | null
     base_model_id?: string | null
+    upstreamId?: string | null
+    upstream_id?: string | null
     source?: string | null
     [key: string]: unknown
   }
@@ -59,6 +63,7 @@ export interface ModelAdminListItem {
   name: string
   baseModelId: string | null
   provider: string
+  upstreamId?: string | null
   isActive: boolean
   updatedAt: number
   createdAt: number
@@ -69,6 +74,7 @@ export interface ModelAdminDetail {
   baseModelId: string | null
   name: string
   provider: string
+  upstreamId?: string | null
   description: string | null
   profileImageUrl: string | null
   meta: Record<string, unknown>
@@ -84,6 +90,7 @@ export interface CreateModelAdminRequest {
   baseModelId: string | null
   name: string
   provider: string
+  upstreamId?: string | null
   description?: string | null
   profileImageUrl?: string | null
   meta?: Record<string, unknown>
