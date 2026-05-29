@@ -18,7 +18,8 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 
 from app.core.config import Settings
 from app.schemas.chat import ChatCompletionRequest
-from app.services.openai_compatible_client import GatewayError
+from app.services.errors import GatewayError
+from app.services.upstream_routing import request_extra, require_request_api_key, require_request_v1_base_url
 
 
 logger = logging.getLogger(__name__)
@@ -445,8 +446,8 @@ class LangChainMcpAgent:
     def _model_kwargs(self, request: ChatCompletionRequest) -> dict[str, Any]:
         kwargs: dict[str, Any] = {
             "model": self._resolve_model_name(request),
-            "api_key": self.settings.upstream_api_key,
-            "base_url": self._v1_base_url(),
+            "api_key": require_request_api_key(request),
+            "base_url": require_request_v1_base_url(request),
             "timeout": self.settings.request_timeout_seconds,
         }
         for key in ("temperature", "max_tokens", "top_p", "presence_penalty", "frequency_penalty"):
@@ -465,7 +466,7 @@ class LangChainMcpAgent:
         return request.model
 
     def _extra(self, request: ChatCompletionRequest, key: str) -> Any:
-        return getattr(request, key, None)
+        return request_extra(request, key)
 
     def _messages(self, request: ChatCompletionRequest) -> list[BaseMessage]:
         messages: list[BaseMessage] = [SystemMessage(content=DEFAULT_MCP_AGENT_PROMPT)]
@@ -556,16 +557,6 @@ class LangChainMcpAgent:
         metadata = getattr(message, "response_metadata", {}) or {}
         token_usage = metadata.get("token_usage")
         return token_usage if isinstance(token_usage, dict) else {}
-
-    def _v1_base_url(self) -> str:
-        base_url = self.settings.upstream_base_url.strip().rstrip("/")
-        for suffix in ("/chat/completions", "/responses", "/models"):
-            if base_url.lower().endswith(suffix):
-                base_url = base_url[: -len(suffix)].rstrip("/")
-                break
-        if not base_url.lower().endswith("/v1"):
-            base_url = f"{base_url}/v1"
-        return base_url
 
     def _chunk_sse(self, completion_id: str, created: int, model: str, delta: dict[str, Any], finish_reason: str | None) -> str:
         event = {

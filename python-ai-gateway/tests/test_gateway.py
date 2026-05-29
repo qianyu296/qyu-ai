@@ -13,8 +13,6 @@ def isolated_gateway_env(monkeypatch: pytest.MonkeyPatch):
 
     for key in (
         "AI_GATEWAY_ENGINE",
-        "AI_GATEWAY_UPSTREAM_BASE_URL",
-        "AI_GATEWAY_UPSTREAM_API_KEY",
         "AI_GATEWAY_INTERNAL_TOKEN",
         "AI_GATEWAY_TOOL_LOOP_ENABLED",
         "AI_GATEWAY_MCP_AGENT_ENABLED",
@@ -38,7 +36,7 @@ def test_health_probe() -> None:
     assert response.json() == {"status": "ok", "service": "python-ai-gateway"}
 
 
-def test_local_non_streaming_chat_completion() -> None:
+def test_chat_completion_requires_java_supplied_upstream() -> None:
     client = TestClient(app)
 
     response = client.post(
@@ -51,8 +49,8 @@ def test_local_non_streaming_chat_completion() -> None:
     )
 
     payload = response.json()
-    assert response.status_code == 200
-    assert payload["object"] == "chat.completion"
+    assert response.status_code == 400
+    assert payload["error"]["code"] == "request_upstream_base_url_missing"
 
 
 def test_langchain_mcp_agent_calls_mcp_tool(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
@@ -115,8 +113,6 @@ def test_langchain_mcp_agent_calls_mcp_tool(monkeypatch: pytest.MonkeyPatch, tmp
     monkeypatch.setenv("AI_GATEWAY_ENGINE", "langchain")
     monkeypatch.setenv("AI_GATEWAY_MCP_AGENT_ENABLED", "true")
     monkeypatch.setenv("AI_GATEWAY_MCP_CONFIG_PATH", str(config_path))
-    monkeypatch.setenv("AI_GATEWAY_UPSTREAM_BASE_URL", "https://example.com")
-    monkeypatch.setenv("AI_GATEWAY_UPSTREAM_API_KEY", "sk-test")
     monkeypatch.setattr(mcp_agent, "McpConnectionManager", FakeManager)
     monkeypatch.setattr(mcp_agent, "ChatOpenAI", FakeChatOpenAI)
     get_settings.cache_clear()
@@ -126,6 +122,8 @@ def test_langchain_mcp_agent_calls_mcp_tool(monkeypatch: pytest.MonkeyPatch, tmp
         "/v1/chat/completions",
         json={
             "model": "gpt-test",
+            "base_url": "https://example.com",
+            "api_key": "sk-test",
             "messages": [{"role": "user", "content": "call tool"}],
             "stream": False,
         },
@@ -192,14 +190,14 @@ def test_langchain_mcp_agent_streams_model_chunks_before_completion(monkeypatch:
 
     settings = Settings(
         engine="langchain",
-        upstream_base_url="https://example.com",
-        upstream_api_key="sk-test",
         mcp_agent_enabled=True,
         mcp_config_path=str(config_path),
     )
     request = ChatCompletionRequest.model_validate(
         {
             "model": "gpt-test",
+            "base_url": "https://example.com",
+            "api_key": "sk-test",
             "messages": [{"role": "user", "content": "stream"}],
             "stream": True,
         }
@@ -285,14 +283,14 @@ def test_langchain_mcp_agent_stream_executes_tool_calls(monkeypatch: pytest.Monk
 
     settings = Settings(
         engine="langchain",
-        upstream_base_url="https://example.com",
-        upstream_api_key="sk-test",
         mcp_agent_enabled=True,
         mcp_config_path=str(config_path),
     )
     request = ChatCompletionRequest.model_validate(
         {
             "model": "gpt-test",
+            "base_url": "https://example.com",
+            "api_key": "sk-test",
             "messages": [{"role": "user", "content": "call tool"}],
             "stream": True,
         }
@@ -322,6 +320,95 @@ def test_mcp_content_prefers_structured_content() -> None:
 
     assert content.count('"items"') == 1
     assert "https://example.com/a.png" in content
+
+
+def test_python_gateway_uses_request_level_upstream_for_mcp_agent() -> None:
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    settings = Settings(engine="langchain")
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "logical-model",
+            "base_model_id": "real-model",
+            "base_url": "https://vendor.example.com/chat/completions",
+            "api_key": "sk-vendor",
+            "messages": [{"role": "user", "content": "hello"}],
+        }
+    )
+
+    kwargs = LangChainMcpAgent(settings)._model_kwargs(request)
+
+    assert kwargs["model"] == "real-model"
+    assert kwargs["base_url"] == "https://vendor.example.com/v1"
+    assert kwargs["api_key"] == "sk-vendor"
+
+
+def test_python_gateway_requires_java_supplied_upstream_for_mcp_agent() -> None:
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services.errors import GatewayError
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    settings = Settings(engine="langchain")
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "logical-model",
+            "messages": [{"role": "user", "content": "hello"}],
+        }
+    )
+
+    with pytest.raises(GatewayError) as error:
+        LangChainMcpAgent(settings)._model_kwargs(request)
+
+    assert error.value.code == "request_upstream_api_key_missing"
+
+
+def test_openai_compatible_client_uses_request_upstream_without_leaking_transport_params() -> None:
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services.openai_compatible_client import OpenAiCompatibleClient
+
+    settings = Settings()
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "real-model",
+            "base_url": "https://vendor.example.com/v1/models",
+            "api_key": "sk-vendor",
+            "upstream_id": "vendor-a",
+            "messages": [{"role": "user", "content": "hello"}],
+        }
+    )
+    client = OpenAiCompatibleClient(settings)
+
+    payload = client._payload(request, stream=True)
+
+    assert client._v1_url(request, "/chat/completions") == "https://vendor.example.com/v1/chat/completions"
+    assert client._headers(request, accept="application/json")["Authorization"] == "Bearer sk-vendor"
+    assert "base_url" not in payload
+    assert "api_key" not in payload
+    assert "upstream_id" not in payload
+
+
+def test_openai_compatible_client_requires_java_supplied_upstream() -> None:
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services.errors import GatewayError
+    from app.services.openai_compatible_client import OpenAiCompatibleClient
+
+    settings = Settings()
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "real-model",
+            "messages": [{"role": "user", "content": "hello"}],
+        }
+    )
+
+    with pytest.raises(GatewayError) as error:
+        OpenAiCompatibleClient(settings)._v1_url(request, "/chat/completions")
+
+    assert error.value.code == "request_upstream_base_url_missing"
 
 
 def test_mcp_agent_status_reports_loaded_tools(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
@@ -362,7 +449,7 @@ def test_mcp_agent_status_reports_loaded_tools(monkeypatch: pytest.MonkeyPatch, 
     assert payload["tools"][0]["name"] == "test_echo"
 
 
-def test_local_streaming_chat_completion() -> None:
+def test_streaming_chat_requires_java_supplied_upstream() -> None:
     client = TestClient(app)
 
     with client.stream(
@@ -378,11 +465,11 @@ def test_local_streaming_chat_completion() -> None:
         body = response.text
 
     assert response.status_code == 200
-    assert "chat.completion.chunk" in body
+    assert "request_upstream_base_url_missing" in body
     assert "data: [DONE]" in body
 
 
-def test_local_chat_accepts_openai_function_tools() -> None:
+def test_chat_with_function_tools_requires_java_supplied_upstream() -> None:
     client = TestClient(app)
 
     response = client.post(
@@ -410,5 +497,5 @@ def test_local_chat_accepts_openai_function_tools() -> None:
     )
 
     payload = response.json()
-    assert response.status_code == 200
-    assert payload["object"] == "chat.completion"
+    assert response.status_code == 400
+    assert payload["error"]["code"] == "request_upstream_base_url_missing"

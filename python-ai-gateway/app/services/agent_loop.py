@@ -2,7 +2,7 @@ import json
 from typing import Any
 
 from app.schemas.chat import ChatCompletionRequest
-from app.services.openai_compatible_client import GatewayError
+from app.services.errors import GatewayError
 from app.services.tool_call_service import ToolCallService
 
 

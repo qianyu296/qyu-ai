@@ -3,7 +3,7 @@ from typing import Any
 import httpx
 
 from app.core.config import Settings
-from app.services.openai_compatible_client import GatewayError
+from app.services.errors import GatewayError
 
 
 class ToolCallService:

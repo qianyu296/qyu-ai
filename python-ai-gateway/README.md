@@ -9,7 +9,7 @@ uv sync
 uv run uvicorn app.main:app --host 0.0.0.0 --port 8001
 ```
 
-未配置上游时，网关会返回本地占位模型和占位文本，便于 Java 侧联调接口形状。
+Python 侧不保存模型商上游配置。真实模型调用必须由 Java 后端在每次请求中传入 `base_url` 和 `api_key`，保证模型商配置只有 Java 管理后台一个来源。
 
 ## 配置
 
@@ -21,10 +21,8 @@ uv run uvicorn app.main:app --host 0.0.0.0 --port 8001
 cp .env.example .env
 ```
 
-然后按你的模型服务修改 `.env`：
+然后按本地运行方式修改 `.env`：
 
-- `AI_GATEWAY_UPSTREAM_BASE_URL`：OpenAI-compatible 上游地址，例如 `https://api.openai.com` 或 `https://api.openai.com/v1`
-- `AI_GATEWAY_UPSTREAM_API_KEY`：上游 API Key
 - `AI_GATEWAY_ENGINE`：模型调用引擎，可选 `httpx` 或 `langchain`，默认 `httpx`
 - `AI_GATEWAY_INTERNAL_TOKEN`：Java 调用网关使用的内部服务 token；为空时本地调试不校验
 - `AI_GATEWAY_TOOL_LOOP_ENABLED`：是否允许 Python 通过 Java 内部接口执行普通 JSON function tools，默认 `false`
@@ -32,7 +30,7 @@ cp .env.example .env
 - `AI_GATEWAY_MCP_CONFIG_PATH`：MCP Agent 使用的 `mcp_config.json` 路径，格式兼容 `langchain_mcp_terminal_agent/mcp_config.json`
 - `AI_GATEWAY_JAVA_INTERNAL_BASE_URL` / `AI_GATEWAY_JAVA_INTERNAL_TOKEN`：Python 调用 Java 内部工具执行接口的地址和服务 token
 - `AI_GATEWAY_MAX_TOOL_ROUNDS`：Python 工具循环最大轮数，默认 `8`
-- `AI_GATEWAY_DEFAULT_MODEL`：未配置上游时返回的默认模型，默认 `gpt-4o-mini`
+- `AI_GATEWAY_DEFAULT_MODEL`：模型列表探针返回的占位模型名，默认 `gpt-4o-mini`
 - `AI_GATEWAY_REQUEST_TIMEOUT_SECONDS`：非流式请求超时，默认 `120`
 
 `.env` 包含密钥，已被 `.gitignore` 忽略；不要提交真实 API Key。
@@ -46,6 +44,6 @@ cp .env.example .env
 
 `POST /v1/chat/completions` 支持 `stream=false` 的 JSON 响应，也支持 `stream=true` 的 OpenAI chunk 风格 SSE，并以 `data: [DONE]` 结束。
 
-当 `AI_GATEWAY_ENGINE=langchain` 时，网关会用 LangChain `ChatOpenAI` 调用同一个 OpenAI-compatible 上游，并把 LangChain 的普通文本输出和标准 function calling 输出转换回 OpenAI Chat Completions 格式。开启 `AI_GATEWAY_MCP_AGENT_ENABLED=true` 并配置 `AI_GATEWAY_MCP_CONFIG_PATH` 后，网关会复用终端 Agent 的稳定模式：Python 直接连接 MCP servers、把工具绑定给模型、执行 `AIMessage.tool_calls -> MCP call_tool -> ToolMessage` 循环，Java 只负责转发和会话管理。开启 `AI_GATEWAY_TOOL_LOOP_ENABLED=true` 且配置 Java 内部 token 后，Python 也可通过 Java 的内部工具执行接口完成普通 JSON function calling 循环。
+当 `AI_GATEWAY_ENGINE=langchain` 时，网关会用 LangChain `ChatOpenAI` 调用 Java 请求中传入的 OpenAI-compatible 上游，并把 LangChain 的普通文本输出和标准 function calling 输出转换回 OpenAI Chat Completions 格式。开启 `AI_GATEWAY_MCP_AGENT_ENABLED=true` 并配置 `AI_GATEWAY_MCP_CONFIG_PATH` 后，网关会复用终端 Agent 的稳定模式：Python 直接连接 MCP servers、把工具绑定给模型、执行 `AIMessage.tool_calls -> MCP call_tool -> ToolMessage` 循环，Java 只负责转发和会话管理。开启 `AI_GATEWAY_TOOL_LOOP_ENABLED=true` 且配置 Java 内部 token 后，Python 也可通过 Java 的内部工具执行接口完成普通 JSON function calling 循环。
 
 `GET /v1/mcp-agent/status` 用于确认当前运行中的 Python 进程是否启用了 MCP Agent、解析到了哪个 MCP 配置文件，以及实际加载了哪些工具。该接口同样受 `AI_GATEWAY_INTERNAL_TOKEN` 保护。

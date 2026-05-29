@@ -8,24 +8,8 @@ import httpx
 
 from app.core.config import Settings
 from app.schemas.chat import ChatCompletionRequest
-
-
-class GatewayError(Exception):
-    """Error returned to callers using the migration plan's unified shape."""
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        status_code: int = 502,
-        error_type: str = "upstream_error",
-        code: str = "model_gateway_failed",
-    ) -> None:
-        super().__init__(message)
-        self.message = message
-        self.status_code = status_code
-        self.error_type = error_type
-        self.code = code
+from app.services.errors import GatewayError
+from app.services.upstream_routing import require_request_api_key, require_request_v1_base_url, strip_transport_params
 
 
 class OpenAiCompatibleClient:
@@ -39,36 +23,23 @@ class OpenAiCompatibleClient:
         self.settings = settings
 
     async def list_models(self) -> dict[str, Any]:
-        if not self.settings.upstream_enabled:
-            return {
-                "object": "list",
-                "data": [
-                    {
-                        "id": self.settings.default_model,
-                        "object": "model",
-                        "owned_by": "python-ai-gateway",
-                    }
-                ],
-            }
-
-        async with httpx.AsyncClient(timeout=self.settings.request_timeout_seconds) as client:
-            response = await client.get(
-                self._v1_url("/models"),
-                headers=self._headers(accept="application/json"),
-            )
-        if response.status_code >= 400:
-            raise GatewayError(f"上游模型列表获取失败: HTTP {response.status_code}")
-        return response.json()
+        return {
+            "object": "list",
+            "data": [
+                {
+                    "id": self.settings.default_model,
+                    "object": "model",
+                    "owned_by": "java-configured-upstream",
+                }
+            ],
+        }
 
     async def complete_chat(self, request: ChatCompletionRequest) -> dict[str, Any]:
-        if not self.settings.upstream_enabled:
-            return self._local_completion(request)
-
         payload = self._payload(request, stream=False)
         async with httpx.AsyncClient(timeout=self.settings.request_timeout_seconds) as client:
             response = await client.post(
-                self._v1_url("/chat/completions"),
-                headers=self._headers(accept="application/json"),
+                self._v1_url(request, "/chat/completions"),
+                headers=self._headers(request, accept="application/json"),
                 json=payload,
             )
         if response.status_code >= 400:
@@ -76,23 +47,26 @@ class OpenAiCompatibleClient:
         return response.json()
 
     async def stream_chat_completion(self, request: ChatCompletionRequest) -> AsyncIterator[str]:
-        if not self.settings.upstream_enabled:
-            async for chunk in self._local_stream(request):
-                yield chunk
+        try:
+            payload = self._payload(request, stream=True)
+            url = self._v1_url(request, "/chat/completions")
+            headers = self._headers(request, accept="text/event-stream")
+        except GatewayError as error:
+            yield self._error_sse(request, error.message, error.error_type, error.code)
+            yield "data: [DONE]\n\n"
             return
 
-        payload = self._payload(request, stream=True)
         async with httpx.AsyncClient(timeout=None) as client:
             async with client.stream(
                 "POST",
-                self._v1_url("/chat/completions"),
-                headers=self._headers(accept="text/event-stream"),
+                url,
+                headers=headers,
                 json=payload,
             ) as response:
                 if response.status_code >= 400:
                     body = await response.aread()
                     message = body.decode("utf-8", errors="replace") or f"HTTP {response.status_code}"
-                    yield self._error_sse(request, message)
+                    yield self._error_sse(request, message, "upstream_stream_error", "model_gateway_failed")
                     yield "data: [DONE]\n\n"
                     return
 
@@ -103,26 +77,20 @@ class OpenAiCompatibleClient:
                         yield f"{line}\n\n"
 
     def _payload(self, request: ChatCompletionRequest, *, stream: bool) -> dict[str, Any]:
-        payload = request.model_dump(exclude_none=True)
+        payload = strip_transport_params(request.model_dump(exclude_none=True))
         payload["stream"] = stream
         return payload
 
-    def _headers(self, *, accept: str) -> dict[str, str]:
+    def _headers(self, request: ChatCompletionRequest | None = None, *, accept: str) -> dict[str, str]:
+        api_key = require_request_api_key(request)
         return {
             "Accept": accept,
-            "Authorization": f"Bearer {self.settings.upstream_api_key}",
+            "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         }
 
-    def _v1_url(self, path: str) -> str:
-        base_url = self.settings.upstream_base_url.strip().rstrip("/")
-        for suffix in ("/chat/completions", "/responses", "/models"):
-            if base_url.lower().endswith(suffix):
-                base_url = base_url[: -len(suffix)].rstrip("/")
-                break
-        if not base_url.lower().endswith("/v1"):
-            base_url = f"{base_url}/v1"
-        return f"{base_url}{path}"
+    def _v1_url(self, request: ChatCompletionRequest, path: str) -> str:
+        return f"{require_request_v1_base_url(request)}{path}"
 
     def _local_completion(self, request: ChatCompletionRequest) -> dict[str, Any]:
         content = self._local_text(request)
@@ -180,7 +148,7 @@ class OpenAiCompatibleClient:
         }
         return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
-    def _error_sse(self, request: ChatCompletionRequest, message: str) -> str:
+    def _error_sse(self, request: ChatCompletionRequest, message: str, error_type: str, code: str) -> str:
         event = {
             "id": self._completion_id(),
             "object": "chat.completion.chunk",
@@ -188,8 +156,8 @@ class OpenAiCompatibleClient:
             "model": request.model,
             "error": {
                 "message": message,
-                "type": "upstream_stream_error",
-                "code": "model_gateway_failed",
+                "type": error_type,
+                "code": code,
             },
         }
         return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"

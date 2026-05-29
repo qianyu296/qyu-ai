@@ -24,8 +24,6 @@ class Settings(BaseModel):
     """
 
     engine: str = "httpx"
-    upstream_base_url: str = ""
-    upstream_api_key: str = ""
     internal_token: str = ""
     java_internal_base_url: str = ""
     java_internal_token: str = ""
@@ -35,10 +33,6 @@ class Settings(BaseModel):
     max_tool_rounds: int = 8
     default_model: str = "gpt-4o-mini"
     request_timeout_seconds: float = 120.0
-
-    @property
-    def upstream_enabled(self) -> bool:
-        return bool(self.upstream_base_url.strip() and self.upstream_api_key.strip())
 
     @property
     def java_tool_execution_enabled(self) -> bool:
@@ -53,8 +47,6 @@ def get_settings() -> Settings:
 
     return Settings(
         engine=engine,
-        upstream_base_url=os.getenv("AI_GATEWAY_UPSTREAM_BASE_URL", "").strip(),
-        upstream_api_key=os.getenv("AI_GATEWAY_UPSTREAM_API_KEY", "").strip(),
         internal_token=os.getenv("AI_GATEWAY_INTERNAL_TOKEN", "").strip(),
         java_internal_base_url=os.getenv("AI_GATEWAY_JAVA_INTERNAL_BASE_URL", "").strip(),
         java_internal_token=os.getenv("AI_GATEWAY_JAVA_INTERNAL_TOKEN", "").strip(),

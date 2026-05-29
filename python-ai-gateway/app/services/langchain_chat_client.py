@@ -6,7 +6,9 @@ from typing import Any
 
 from app.core.config import Settings
 from app.schemas.chat import ChatCompletionRequest
-from app.services.openai_compatible_client import GatewayError, OpenAiCompatibleClient
+from app.services.errors import GatewayError
+from app.services.openai_compatible_client import OpenAiCompatibleClient
+from app.services.upstream_routing import request_extra, require_request_api_key, require_request_v1_base_url
 
 
 class LangChainChatClient:
@@ -24,9 +26,6 @@ class LangChainChatClient:
         return await self.local_client.list_models()
 
     async def complete_chat(self, request: ChatCompletionRequest) -> dict[str, Any]:
-        if not self.settings.upstream_enabled:
-            return self.local_client._local_completion(request)
-
         try:
             model = self._bound_model(request)
             message = await model.ainvoke(self._messages(request))
@@ -37,11 +36,6 @@ class LangChainChatClient:
             raise GatewayError(self._langchain_error_message(exception)) from exception
 
     async def stream_chat_completion(self, request: ChatCompletionRequest) -> AsyncIterator[str]:
-        if not self.settings.upstream_enabled:
-            async for chunk in self.local_client._local_stream(request):
-                yield chunk
-            return
-
         completion_id = self._completion_id()
         created = int(time.time())
         tool_accumulator = _ToolCallAccumulator()
@@ -113,8 +107,8 @@ class LangChainChatClient:
     def _model_kwargs(self, request: ChatCompletionRequest) -> dict[str, Any]:
         kwargs: dict[str, Any] = {
             "model": request.model,
-            "api_key": self.settings.upstream_api_key,
-            "base_url": self._v1_base_url(),
+            "api_key": require_request_api_key(request),
+            "base_url": require_request_v1_base_url(request),
             "timeout": self.settings.request_timeout_seconds,
         }
         for key in ("temperature", "max_tokens", "top_p", "presence_penalty", "frequency_penalty"):
@@ -214,18 +208,8 @@ class LangChainChatClient:
         }
         return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
-    def _v1_base_url(self) -> str:
-        base_url = self.settings.upstream_base_url.strip().rstrip("/")
-        for suffix in ("/chat/completions", "/responses", "/models"):
-            if base_url.lower().endswith(suffix):
-                base_url = base_url[: -len(suffix)].rstrip("/")
-                break
-        if not base_url.lower().endswith("/v1"):
-            base_url = f"{base_url}/v1"
-        return base_url
-
     def _extra(self, request: ChatCompletionRequest, key: str) -> Any:
-        return getattr(request, key, None)
+        return request_extra(request, key)
 
     def _content_text(self, content: Any) -> str:
         if content is None:

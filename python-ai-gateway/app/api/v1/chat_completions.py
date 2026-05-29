@@ -8,8 +8,8 @@ from app.core.security import require_internal_token
 from app.schemas.chat import ChatCompletionRequest
 from app.services.agent_loop import FunctionCallingAgentLoop
 from app.services.client_factory import create_chat_client
+from app.services.errors import GatewayError
 from app.services.mcp_agent import LangChainMcpAgent
-from app.services.openai_compatible_client import GatewayError
 from app.services.tool_call_service import ToolCallService
 
 router = APIRouter(dependencies=[Depends(require_internal_token)])
