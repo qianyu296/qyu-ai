@@ -15,7 +15,7 @@ const PAGE_SIZE = 50
 type JsonObject = Record<string, unknown>
 type BaseUrlParamKey = 'baseUrl' | 'base_url'
 type ApiKeyParamKey = 'apiKey' | 'api_key'
-type ReasoningEffort = '' | 'minimal' | 'low' | 'medium' | 'high'
+type ReasoningEffort = '' | 'low' | 'medium' | 'high' | 'xhigh'
 type ModelEndpointMode = 'chat' | 'responses' | 'custom'
 
 const PARAM_KEYS_HIDDEN_FROM_ADVANCED = [
@@ -30,7 +30,7 @@ const PARAM_KEYS_HIDDEN_FROM_ADVANCED = [
   'reasoning_effort',
 ]
 
-const REASONING_EFFORT_VALUES = ['minimal', 'low', 'medium', 'high'] as const
+const REASONING_EFFORT_VALUES = ['low', 'medium', 'high', 'xhigh'] as const
 
 interface ModelFormState {
   id: string
@@ -163,10 +163,10 @@ const selectedUpstream = computed(() => (
 ))
 const reasoningEffortOptions = computed<Array<{ label: string, value: ReasoningEffort }>>(() => [
   { label: t('models.reasoning.off'), value: '' },
-  { label: t('models.reasoning.minimal'), value: 'minimal' },
   { label: t('models.reasoning.low'), value: 'low' },
   { label: t('models.reasoning.medium'), value: 'medium' },
   { label: t('models.reasoning.high'), value: 'high' },
+  { label: t('models.reasoning.xhigh'), value: 'xhigh' },
 ])
 const endpointModeOptions = computed<Array<{ label: string, value: ModelEndpointMode }>>(() => [
   { label: t('models.endpointModes.chat'), value: 'chat' },
@@ -322,6 +322,9 @@ function extractReasoningEffort(params: JsonObject, meta: JsonObject): Reasoning
   }
 
   const normalized = value.trim().toLowerCase()
+  if (normalized === 'minimal') {
+    return ''
+  }
   return REASONING_EFFORT_VALUES.includes(normalized as Exclude<ReasoningEffort, ''>)
     ? normalized as ReasoningEffort
     : ''

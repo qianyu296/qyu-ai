@@ -67,7 +67,7 @@ function resolveModelReasoningEffort(model: Model | null | undefined) {
   }
 
   const normalized = value.trim().toLowerCase()
-  return ['minimal', 'low', 'medium', 'high'].includes(normalized) ? normalized : null
+  return ['low', 'medium', 'high', 'xhigh'].includes(normalized) ? normalized : null
 }
 
 function cloneHistory(history?: ChatHistory | null): ChatHistory {

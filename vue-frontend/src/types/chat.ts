@@ -196,7 +196,7 @@ export interface ChatCompletionRequest {
     top_p?: number
     top_k?: number
     max_tokens?: number
-    reasoning_effort?: 'minimal' | 'low' | 'medium' | 'high'
+    reasoning_effort?: 'low' | 'medium' | 'high' | 'xhigh'
     stop?: string[]
     knowledge_ids?: string[]
     [key: string]: unknown
