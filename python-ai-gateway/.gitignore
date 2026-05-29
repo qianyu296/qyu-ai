@@ -2,6 +2,9 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .idea/
+.env
+.env.*
+!.env.example
 .venv/
 dist/
 *.egg-info/
