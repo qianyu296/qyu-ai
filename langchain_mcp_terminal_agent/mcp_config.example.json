@@ -1,0 +1,27 @@
+{
+  "mcpServers": {
+    "calculator": {
+      "transport": "stdio",
+      "command": "python",
+      "args": ["servers/calculator_server.py"]
+    },
+    "datetime": {
+      "transport": "stdio",
+      "command": "python",
+      "args": ["servers/datetime_server.py"]
+    },
+    "filesystem": {
+      "transport": "stdio",
+      "command": "python",
+      "args": ["servers/filesystem_server.py"],
+      "env": {
+        "FS_ROOT": "."
+      }
+    },
+    "web_search": {
+      "transport": "sse",
+      "url": "http://localhost:3000/sse",
+      "_comment": "本地联网搜索 MCP 服务，需先启动对应服务"
+    }
+  }
+}

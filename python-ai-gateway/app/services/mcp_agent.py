@@ -1,0 +1,431 @@
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
+import json
+import logging
+import os
+from pathlib import Path
+import time
+from typing import Any
+import uuid
+
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_openai import ChatOpenAI
+from mcp import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
+
+from app.core.config import Settings
+from app.schemas.chat import ChatCompletionRequest
+from app.services.openai_compatible_client import GatewayError
+
+
+logger = logging.getLogger(__name__)
+GATEWAY_ROOT = Path(__file__).resolve().parents[2]
+REPOSITORY_ROOT = GATEWAY_ROOT.parent
+
+DEFAULT_MCP_AGENT_PROMPT = (
+    "你是一个能调用 MCP 工具的 AI 助手。需要外部能力时优先调用可用工具；"
+    "当用户请求生成/编辑图片、访问外部资源、执行文件/终端/网络/计算等操作时，"
+    "必须调用匹配的 MCP 工具，不要只给出提示词或操作步骤。"
+    "对于异步图像任务，提交任务后最多轮询两次；如果仍未完成，就把任务 id 和当前状态返回给用户。"
+    "工具结果返回后，基于结果继续回答用户。回答使用中文，保持简洁和准确。"
+)
+
+
+def _normalize_schema(schema: dict[str, Any] | None) -> dict[str, Any]:
+    if not schema:
+        return {"type": "object", "properties": {}}
+    if schema.get("type") != "object":
+        return {
+            "type": "object",
+            "properties": {},
+            "description": json.dumps(schema, ensure_ascii=False),
+        }
+    schema.setdefault("properties", {})
+    return schema
+
+
+def _content_to_text(result: Any) -> str:
+    parts: list[str] = []
+    for item in getattr(result, "content", []) or []:
+        item_type = getattr(item, "type", None)
+        if item_type == "text":
+            parts.append(getattr(item, "text", ""))
+        elif hasattr(item, "model_dump"):
+            parts.append(json.dumps(item.model_dump(), ensure_ascii=False))
+        else:
+            parts.append(str(item))
+
+    structured = getattr(result, "structuredContent", None)
+    if structured:
+        parts.append(json.dumps(structured, ensure_ascii=False))
+
+    text = "\n".join(part for part in parts if part)
+    if getattr(result, "isError", False):
+        return f"MCP tool returned an error:\n{text}"
+    return text
+
+
+@dataclass
+class McpAgentTool:
+    name: str
+    mcp_name: str
+    description: str
+    input_schema: dict[str, Any]
+    session: ClientSession
+
+    def to_openai_tool(self) -> dict[str, Any]:
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.input_schema,
+            },
+        }
+
+    async def ainvoke(self, arguments: dict[str, Any]) -> str:
+        result = await self.session.call_tool(self.mcp_name, arguments=arguments)
+        return _content_to_text(result)
+
+
+class McpConnectionManager:
+    def __init__(self, config_path: Path) -> None:
+        self.config_path = config_path
+        self.config_dir = config_path.parent
+        self.exit_stack = AsyncExitStack()
+        self.tools: list[McpAgentTool] = []
+
+    async def __aenter__(self) -> McpConnectionManager:
+        config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        servers = config.get("mcpServers", {})
+        if not isinstance(servers, dict) or not servers:
+            raise GatewayError("MCP Agent 配置里没有 mcpServers", error_type="configuration_error", code="mcp_config_empty")
+
+        for server_name, server_config in servers.items():
+            if not isinstance(server_config, dict):
+                continue
+            try:
+                await self._connect_server(str(server_name), server_config)
+            except Exception as exc:
+                logger.warning("MCP server skipped: server=%s error=%s", server_name, exc)
+                continue
+
+        if not self.tools:
+            raise GatewayError("没有可用 MCP 工具", error_type="configuration_error", code="mcp_tools_empty")
+        logger.info("MCP tools loaded: config=%s tools=%s", self.config_path, [tool.name for tool in self.tools])
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        await self.exit_stack.aclose()
+
+    async def _connect_server(self, server_name: str, server_config: dict[str, Any]) -> None:
+        transport = server_config.get("transport") or ("sse" if server_config.get("url") else "stdio")
+        if transport == "stdio":
+            read_stream, write_stream = await self._open_stdio(server_config)
+        elif transport == "sse":
+            read_stream, write_stream = await self._open_sse(server_config)
+        elif transport in {"http", "streamable_http"}:
+            read_stream, write_stream = await self._open_streamable_http(server_config)
+        else:
+            raise GatewayError(f"不支持的 MCP transport: {transport}", error_type="configuration_error", code="mcp_transport_unsupported")
+
+        session = await self.exit_stack.enter_async_context(ClientSession(read_stream, write_stream))
+        await session.initialize()
+        tools_result = await session.list_tools()
+        for tool in tools_result.tools:
+            tool_name = f"{server_name}_{tool.name}"
+            self.tools.append(
+                McpAgentTool(
+                    name=tool_name,
+                    mcp_name=tool.name,
+                    description=f"[{server_name}] {tool.description or tool.name}",
+                    input_schema=_normalize_schema(getattr(tool, "inputSchema", None)),
+                    session=session,
+                )
+            )
+
+    async def _open_stdio(self, server_config: dict[str, Any]) -> tuple[Any, Any]:
+        command = server_config.get("command")
+        if not command:
+            raise GatewayError("stdio MCP server 缺少 command", error_type="configuration_error", code="mcp_stdio_command_missing")
+
+        cwd = Path(server_config.get("cwd", self.config_dir)).resolve()
+        env = os.environ.copy()
+        env.update({key: str(value) for key, value in server_config.get("env", {}).items()})
+        parameters_kwargs = {"command": command, "args": server_config.get("args", []), "env": env}
+
+        try:
+            parameters = StdioServerParameters(**parameters_kwargs, cwd=str(cwd))
+            return await self.exit_stack.enter_async_context(stdio_client(parameters))
+        except Exception as exc:
+            if "cwd" not in str(exc):
+                raise
+
+        parameters = StdioServerParameters(**parameters_kwargs)
+        original_cwd = Path.cwd()
+        os.chdir(cwd)
+        try:
+            return await self.exit_stack.enter_async_context(stdio_client(parameters))
+        finally:
+            os.chdir(original_cwd)
+
+    async def _open_sse(self, server_config: dict[str, Any]) -> tuple[Any, Any]:
+        from mcp.client.sse import sse_client
+
+        url = server_config.get("url")
+        if not url:
+            raise GatewayError("sse MCP server 缺少 url", error_type="configuration_error", code="mcp_sse_url_missing")
+        streams = await self.exit_stack.enter_async_context(sse_client(url, headers=server_config.get("headers")))
+        return streams[0], streams[1]
+
+    async def _open_streamable_http(self, server_config: dict[str, Any]) -> tuple[Any, Any]:
+        from mcp.client.streamable_http import streamablehttp_client
+
+        url = server_config.get("url")
+        if not url:
+            raise GatewayError("streamable_http MCP server 缺少 url", error_type="configuration_error", code="mcp_http_url_missing")
+        streams = await self.exit_stack.enter_async_context(streamablehttp_client(url, headers=server_config.get("headers")))
+        return streams[0], streams[1]
+
+
+class LangChainMcpAgent:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+
+    async def complete_chat(self, request: ChatCompletionRequest) -> dict[str, Any]:
+        async with McpConnectionManager(self._config_path()) as manager:
+            messages = self._messages(request)
+            tools = {tool.name: tool for tool in manager.tools}
+            model = self._bound_model(request, manager.tools)
+            logger.info(
+                "LangChain MCP Agent request start: model=%s upstream_model=%s tools=%s",
+                request.model,
+                self._resolve_model_name(request),
+                [tool.name for tool in manager.tools],
+            )
+
+            for _ in range(self.settings.max_tool_rounds):
+                response = await model.ainvoke(messages)
+                messages.append(response)
+                tool_calls = getattr(response, "tool_calls", None) or []
+                if not tool_calls:
+                    logger.info("LangChain MCP Agent model returned no tool calls: content_prefix=%s", self._message_text(response)[:200])
+                    return self._chat_completion_response(request, response)
+
+                for tool_call in tool_calls:
+                    name = str(tool_call.get("name", ""))
+                    tool = tools.get(name)
+                    logger.info("LangChain MCP Agent tool call: name=%s args=%s", name, tool_call.get("args", {}) or {})
+                    if tool is None:
+                        result = f"工具 {name} 不存在"
+                    else:
+                        result = await tool.ainvoke(tool_call.get("args", {}) or {})
+                    messages.append(
+                        ToolMessage(
+                            content=str(result),
+                            tool_call_id=str(tool_call.get("id") or f"call_{uuid.uuid4().hex}"),
+                            name=name,
+                        )
+                    )
+
+            return self._plain_response(request, "工具调用轮次过多，已停止。请把问题拆小后再试。")
+
+    async def status(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "engine": self.settings.engine,
+            "mcp_agent_enabled": self.settings.mcp_agent_enabled,
+            "mcp_config_path": self.settings.mcp_config_path,
+            "cwd": str(Path.cwd()),
+            "gateway_root": str(GATEWAY_ROOT),
+            "repository_root": str(REPOSITORY_ROOT),
+            "config_exists": False,
+            "resolved_config_path": "",
+            "tools": [],
+        }
+        try:
+            config_path = self._config_path()
+            payload["config_exists"] = True
+            payload["resolved_config_path"] = str(config_path)
+            async with McpConnectionManager(config_path) as manager:
+                payload["tools"] = [
+                    {
+                        "name": tool.name,
+                        "mcp_name": tool.mcp_name,
+                        "description": tool.description,
+                    }
+                    for tool in manager.tools
+                ]
+        except GatewayError as error:
+            payload["error"] = {
+                "message": error.message,
+                "type": error.error_type,
+                "code": error.code,
+            }
+        except Exception as exc:
+            payload["error"] = {
+                "message": str(exc),
+                "type": "mcp_agent_status_error",
+                "code": "mcp_agent_status_error",
+            }
+        return payload
+
+    async def stream_chat_completion(self, request: ChatCompletionRequest) -> AsyncIterator[str]:
+        try:
+            response = await self.complete_chat(request.model_copy(update={"stream": False}))
+            content = self._assistant_content(response)
+            completion_id = str(response.get("id") or f"chatcmpl-{uuid.uuid4().hex}")
+            created = int(response.get("created") or time.time())
+            for chunk in self._split_stream_content(content):
+                yield self._chunk_sse(completion_id, created, request.model, {"content": chunk}, None)
+            yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
+            yield "data: [DONE]\n\n"
+        except GatewayError as error:
+            yield self._error_sse(request, error.message, error.error_type)
+            yield "data: [DONE]\n\n"
+
+    def _config_path(self) -> Path:
+        if not self.settings.mcp_config_path:
+            raise GatewayError("未配置 AI_GATEWAY_MCP_CONFIG_PATH", error_type="configuration_error", code="mcp_config_missing")
+        raw_path = Path(self.settings.mcp_config_path).expanduser()
+        candidates = [raw_path] if raw_path.is_absolute() else [
+            Path.cwd() / raw_path,
+            GATEWAY_ROOT / raw_path,
+            REPOSITORY_ROOT / raw_path,
+        ]
+        for candidate in candidates:
+            path = candidate.resolve()
+            if path.exists():
+                return path
+        resolved = [str(candidate.resolve()) for candidate in candidates]
+        raise GatewayError(f"MCP 配置文件不存在: {resolved}", error_type="configuration_error", code="mcp_config_not_found")
+
+    def _bound_model(self, request: ChatCompletionRequest, tools: list[McpAgentTool]):
+        model = ChatOpenAI(**self._model_kwargs(request))
+        openai_tools = [tool.to_openai_tool() for tool in tools]
+        return model.bind_tools(openai_tools)
+
+    def _model_kwargs(self, request: ChatCompletionRequest) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "model": self._resolve_model_name(request),
+            "api_key": self.settings.upstream_api_key,
+            "base_url": self._v1_base_url(),
+            "timeout": self.settings.request_timeout_seconds,
+        }
+        for key in ("temperature", "max_tokens", "top_p", "presence_penalty", "frequency_penalty"):
+            value = self._extra(request, key)
+            if value is not None:
+                kwargs[key] = value
+        return kwargs
+
+    def _resolve_model_name(self, request: ChatCompletionRequest) -> str:
+        base_model = self._extra(request, "base_model_id") or self._extra(request, "baseModelId")
+        explicit_model = self._extra(request, "model")
+        if explicit_model and explicit_model != request.model:
+            return str(explicit_model)
+        if base_model:
+            return str(base_model)
+        return request.model
+
+    def _extra(self, request: ChatCompletionRequest, key: str) -> Any:
+        return getattr(request, key, None)
+
+    def _messages(self, request: ChatCompletionRequest) -> list[BaseMessage]:
+        messages: list[BaseMessage] = [SystemMessage(content=DEFAULT_MCP_AGENT_PROMPT)]
+        for message in request.messages:
+            role = message.role
+            content = message.content
+            if role == "system":
+                messages.append(SystemMessage(content=str(content or "")))
+            elif role == "assistant":
+                messages.append(AIMessage(content=str(content or "")))
+            elif role == "tool":
+                messages.append(
+                    ToolMessage(
+                        content=str(content or ""),
+                        tool_call_id=str(getattr(message, "tool_call_id", "") or f"call_{uuid.uuid4().hex}"),
+                        name=str(getattr(message, "name", "")),
+                    )
+                )
+            else:
+                messages.append(HumanMessage(content=str(content or "")))
+        return messages
+
+    def _chat_completion_response(self, request: ChatCompletionRequest, message: Any) -> dict[str, Any]:
+        return self._plain_response(request, self._message_text(message), usage=self._usage(message))
+
+    def _plain_response(self, request: ChatCompletionRequest, content: str, usage: dict[str, Any] | None = None) -> dict[str, Any]:
+        response: dict[str, Any] = {
+            "id": f"chatcmpl-{uuid.uuid4().hex}",
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": request.model,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": content},
+                    "finish_reason": "stop",
+                }
+            ],
+        }
+        if usage:
+            response["usage"] = usage
+        return response
+
+    def _assistant_content(self, response: dict[str, Any]) -> str:
+        choices = response.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return ""
+        message = choices[0].get("message") if isinstance(choices[0], dict) else {}
+        return str(message.get("content") or "") if isinstance(message, dict) else ""
+
+    def _message_text(self, message: Any) -> str:
+        content = getattr(message, "content", "")
+        if isinstance(content, str):
+            return content
+        return json.dumps(content, ensure_ascii=False)
+
+    def _usage(self, message: Any) -> dict[str, Any]:
+        usage = getattr(message, "usage_metadata", None)
+        if isinstance(usage, dict) and usage:
+            return usage
+        metadata = getattr(message, "response_metadata", {}) or {}
+        token_usage = metadata.get("token_usage")
+        return token_usage if isinstance(token_usage, dict) else {}
+
+    def _v1_base_url(self) -> str:
+        base_url = self.settings.upstream_base_url.strip().rstrip("/")
+        for suffix in ("/chat/completions", "/responses", "/models"):
+            if base_url.lower().endswith(suffix):
+                base_url = base_url[: -len(suffix)].rstrip("/")
+                break
+        if not base_url.lower().endswith("/v1"):
+            base_url = f"{base_url}/v1"
+        return base_url
+
+    def _chunk_sse(self, completion_id: str, created: int, model: str, delta: dict[str, Any], finish_reason: str | None) -> str:
+        event = {
+            "id": completion_id,
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": model,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+        }
+        return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+    def _error_sse(self, request: ChatCompletionRequest, message: str, error_type: str) -> str:
+        event = {
+            "id": f"chatcmpl-{uuid.uuid4().hex}",
+            "object": "chat.completion.chunk",
+            "created": int(time.time()),
+            "model": request.model,
+            "error": {"message": message, "type": error_type},
+        }
+        return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+    def _split_stream_content(self, content: str) -> list[str]:
+        if not content:
+            return [""]
+        return [content[index : index + 80] for index in range(0, len(content), 80)]
