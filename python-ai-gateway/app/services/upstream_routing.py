@@ -16,6 +16,9 @@ TRANSPORT_PARAM_KEYS = {
     "base_model_id",
 }
 
+RESPONSES_ENDPOINT = "/responses"
+CHAT_COMPLETIONS_ENDPOINT = "/chat/completions"
+
 
 def request_extra(request: ChatCompletionRequest, key: str) -> Any:
     return getattr(request, key, None)
@@ -60,6 +63,17 @@ def require_request_v1_base_url(request: ChatCompletionRequest) -> str:
 
 def has_request_upstream(request: ChatCompletionRequest) -> bool:
     return bool(first_request_text(request, "base_url", "baseUrl") and first_request_text(request, "api_key", "apiKey"))
+
+
+def request_endpoint(request: ChatCompletionRequest) -> str:
+    endpoint = first_request_text(request, "endpoint").lower()
+    if endpoint == "responses" or endpoint.endswith("/responses"):
+        return RESPONSES_ENDPOINT
+    return CHAT_COMPLETIONS_ENDPOINT
+
+
+def request_uses_responses_api(request: ChatCompletionRequest) -> bool:
+    return request_endpoint(request) == RESPONSES_ENDPOINT
 
 
 def normalize_v1_base_url(raw_base_url: str) -> str:

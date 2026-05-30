@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+import asyncio
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 import json
@@ -11,6 +12,7 @@ import time
 from typing import Any
 import uuid
 
+import httpx
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 from mcp import ClientSession
@@ -19,7 +21,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from app.core.config import Settings
 from app.schemas.chat import ChatCompletionRequest
 from app.services.errors import GatewayError
-from app.services.upstream_routing import request_extra, require_request_api_key, require_request_v1_base_url
+from app.services.upstream_routing import request_extra, request_uses_responses_api, require_request_api_key, require_request_v1_base_url
 
 
 logger = logging.getLogger(__name__)
@@ -30,6 +32,8 @@ DEFAULT_MCP_AGENT_PROMPT = (
     "你是一个能调用 MCP 工具的 AI 助手。需要外部能力时优先调用可用工具；"
     "当前可用 MCP 工具已经通过 tool calling 绑定给你，不要声称自己没有调用 MCP 工具的能力；"
     "只有当工具列表为空、工具不存在或工具调用结果明确报错时，才说明工具不可用。"
+    "系统消息会提供当前已加载的 MCP 工具清单；如果用户询问 MCP 工具、工具列表或能力范围，"
+    "由你自行判断并基于该清单直接回答，不要为了查询这份清单而调用工具。"
     "当用户请求生成/编辑图片、访问外部资源、执行文件/终端/网络/计算等操作时，"
     "必须调用匹配的 MCP 工具，不要只给出提示词或操作步骤。"
     "对于异步图像任务，提交任务后必须使用任务查询工具获取结果；如果已返回图片 URL，就直接基于 URL 回答。"
@@ -129,6 +133,109 @@ def _summarize_tool_result_text(text: str) -> dict[str, Any]:
 
 
 @dataclass
+class ToolResultState:
+    tool_name: str
+    task_ids: list[str]
+    statuses: list[str]
+    urls: list[str]
+
+
+def _tool_result_state(tool_name: str, text: str) -> ToolResultState | None:
+    try:
+        payload = json.loads(text)
+    except (TypeError, json.JSONDecodeError):
+        return None
+
+    task_ids: list[str] = []
+    statuses: list[str] = []
+    urls: list[str] = []
+    task_id_keys = {"id", "task_id", "taskId", "job_id", "jobId", "request_id", "requestId"}
+
+    def append_unique(target: list[str], value: Any, limit: int = 12) -> None:
+        if value is None or len(target) >= limit:
+            return
+        text_value = str(value)
+        if text_value and text_value not in target:
+            target.append(text_value)
+
+    def visit(value: Any) -> None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in task_id_keys and isinstance(item, (str, int)):
+                    append_unique(task_ids, item)
+                elif key == "status" and isinstance(item, str):
+                    append_unique(statuses, item)
+                visit(item)
+            return
+        if isinstance(value, list):
+            for item in value:
+                visit(item)
+            return
+        if isinstance(value, str) and (value.startswith("http://") or value.startswith("https://")):
+            append_unique(urls, value)
+
+    visit(payload)
+    if not task_ids and not statuses and not urls:
+        return None
+    return ToolResultState(tool_name=tool_name, task_ids=task_ids, statuses=statuses, urls=urls)
+
+
+ASYNC_TASK_PENDING_STATUSES = {
+    "created",
+    "queued",
+    "pending",
+    "submitted",
+    "running",
+    "processing",
+    "in_progress",
+    "in-progress",
+    "not_started",
+    "starting",
+}
+
+ASYNC_TASK_COMPLETED_STATUSES = {
+    "completed",
+    "complete",
+    "done",
+    "finished",
+    "success",
+    "succeeded",
+    "generated",
+}
+
+
+def _exception_message(exception: BaseException) -> str:
+    if isinstance(exception, BaseExceptionGroup):
+        messages = [str(item) or item.__class__.__name__ for item in exception.exceptions]
+        if messages:
+            return f"{exception}: {'; '.join(messages)}"
+    return str(exception) or exception.__class__.__name__
+
+
+def _json_result(text: Any) -> dict[str, Any] | None:
+    if isinstance(text, dict):
+        return text
+    try:
+        payload = json.loads(str(text))
+    except (TypeError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else {"items": payload}
+
+
+def _is_image_tool(tool: Any, tool_name: str) -> bool:
+    text = " ".join(
+        str(value or "")
+        for value in (
+            tool_name,
+            getattr(tool, "name", ""),
+            getattr(tool, "mcp_name", ""),
+            getattr(tool, "description", ""),
+        )
+    ).lower()
+    return any(keyword in text for keyword in ("image", "图片", "图像", "生成图", "文生图", "图生图"))
+
+
+@dataclass
 class McpAgentTool:
     name: str
     mcp_name: str
@@ -146,6 +253,14 @@ class McpAgentTool:
             },
         }
 
+    def to_responses_tool(self) -> dict[str, Any]:
+        return {
+            "type": "function",
+            "name": self.name,
+            "description": self.description,
+            "parameters": self.input_schema,
+        }
+
     async def ainvoke(self, arguments: dict[str, Any]) -> str:
         logger.info(
             "MCP Agent invoking tool: name=%s mcp_name=%s args=%s",
@@ -158,7 +273,7 @@ class McpAgentTool:
         except Exception as exception:
             logger.exception("MCP Agent tool invocation failed: name=%s mcp_name=%s", self.name, self.mcp_name)
             raise GatewayError(
-                f"MCP 工具调用失败: {self.name}: {exception}",
+                f"MCP 工具调用失败: {self.name}: {_exception_message(exception)}",
                 error_type="mcp_tool_call_error",
                 code="mcp_tool_call_failed",
             ) from exception
@@ -199,7 +314,14 @@ class McpConnectionManager:
         return self
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        await self.exit_stack.aclose()
+        try:
+            await self.exit_stack.aclose()
+        except Exception as close_error:
+            logger.warning(
+                "MCP connection close failed; preserving request result: error=%s",
+                close_error,
+                exc_info=True,
+            )
 
     async def _connect_server(self, server_name: str, server_config: dict[str, Any]) -> None:
         transport = server_config.get("transport") or ("sse" if server_config.get("url") else "stdio")
@@ -276,9 +398,12 @@ class LangChainMcpAgent:
         self.settings = settings
 
     async def complete_chat(self, request: ChatCompletionRequest) -> dict[str, Any]:
+        if request_uses_responses_api(request):
+            return await self._complete_responses_chat(request)
+
         try:
             async with McpConnectionManager(self._config_path()) as manager:
-                messages = self._messages(request)
+                messages = self._messages(request, manager.tools)
                 tools = {tool.name: tool for tool in manager.tools}
                 model = self._bound_model(request, manager.tools)
                 logger.info(
@@ -288,13 +413,29 @@ class LangChainMcpAgent:
                     [tool.name for tool in manager.tools],
                 )
 
-                for _ in range(self.settings.max_tool_rounds):
+                tool_states: list[ToolResultState] = []
+                image_poll_count = 0
+                completion_instruction_sent = False
+                round_index = 0
+                while round_index < self._tool_round_limit(tool_states):
+                    if self._has_completed_async_task(tool_states) and not completion_instruction_sent:
+                        messages.append(SystemMessage(content=self._async_task_completion_instruction(tool_states)))
+                        completion_instruction_sent = True
+                    if self._has_pending_async_task(tool_states):
+                        await self._wait_before_async_task_poll()
+                    round_index += 1
                     response = await model.ainvoke(messages)
                     messages.append(response)
                     tool_calls = getattr(response, "tool_calls", None) or []
                     if not tool_calls:
+                        if self._should_continue_async_task_poll(tool_states, round_index):
+                            messages.append(SystemMessage(content=self._async_task_poll_instruction(manager.tools)))
+                            continue
                         logger.info("LangChain MCP Agent model returned no tool calls: content_prefix=%s", self._message_text(response)[:200])
                         return self._chat_completion_response(request, response)
+
+                    if self._has_completed_async_task(tool_states):
+                        return self._plain_response(request, self._completed_async_task_message(tool_states))
 
                     for tool_call in tool_calls:
                         name = str(tool_call.get("name", ""))
@@ -304,6 +445,7 @@ class LangChainMcpAgent:
                             result = f"工具 {name} 不存在"
                         else:
                             result = await tool.ainvoke(tool_call.get("args", {}) or {})
+                        self._remember_tool_result_state(tool_states, name, result)
                         messages.append(
                             ToolMessage(
                                 content=str(result),
@@ -311,13 +453,17 @@ class LangChainMcpAgent:
                                 name=name,
                             )
                         )
+                        if self._has_completed_async_task(tool_states):
+                            return self._plain_response(request, self._completed_async_task_message(tool_states))
 
-                return self._plain_response(request, "工具调用轮次过多，已停止。请把问题拆小后再试。")
+                if self._has_completed_async_task(tool_states):
+                    return self._plain_response(request, self._completed_async_task_message(tool_states))
+                return self._plain_response(request, self._tool_rounds_exhausted_message(tool_states))
         except GatewayError:
             raise
         except Exception as exception:
             logger.exception("LangChain MCP Agent request failed: model=%s", request.model)
-            raise GatewayError(str(exception) or exception.__class__.__name__, error_type="mcp_agent_error", code="mcp_agent_failed") from exception
+            raise GatewayError(_exception_message(exception), error_type="mcp_agent_error", code="mcp_agent_failed") from exception
 
     async def status(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -359,9 +505,14 @@ class LangChainMcpAgent:
         return payload
 
     async def stream_chat_completion(self, request: ChatCompletionRequest) -> AsyncIterator[str]:
+        if request_uses_responses_api(request):
+            async for event in self._stream_responses_chat_completion(request):
+                yield event
+            return
+
         try:
             async with McpConnectionManager(self._config_path()) as manager:
-                messages = self._messages(request)
+                messages = self._messages(request, manager.tools)
                 tools = {tool.name: tool for tool in manager.tools}
                 model = self._bound_model(request, manager.tools)
                 completion_id = f"chatcmpl-{uuid.uuid4().hex}"
@@ -373,18 +524,45 @@ class LangChainMcpAgent:
                     [tool.name for tool in manager.tools],
                 )
 
-                for _ in range(self.settings.max_tool_rounds):
+                tool_states: list[ToolResultState] = []
+                image_poll_count = 0
+                completion_instruction_sent = False
+                round_index = 0
+                while round_index < self._tool_round_limit(tool_states):
+                    if self._has_completed_async_task(tool_states) and not completion_instruction_sent:
+                        messages.append(SystemMessage(content=self._async_task_completion_instruction(tool_states)))
+                        completion_instruction_sent = True
+                    pending_before_response = self._has_pending_async_task(tool_states)
+                    if pending_before_response:
+                        await self._wait_before_async_task_poll()
+                    round_index += 1
                     response = None
+                    buffered_content_events: list[str] = []
                     async for chunk in model.astream(messages):
                         response = self._merge_message_chunks(response, chunk)
                         content = self._message_text(chunk)
                         if content:
-                            yield self._chunk_sse(completion_id, created, request.model, {"content": content}, None)
+                            event = self._chunk_sse(completion_id, created, request.model, {"content": content}, None)
+                            if pending_before_response:
+                                buffered_content_events.append(event)
+                            else:
+                                yield event
 
                     response_message = self._chunk_to_message(response)
                     messages.append(response_message)
                     tool_calls = getattr(response_message, "tool_calls", None) or []
                     if not tool_calls:
+                        if self._should_continue_async_task_poll(tool_states, round_index):
+                            messages.append(SystemMessage(content=self._async_task_poll_instruction(manager.tools)))
+                            continue
+                        for event in buffered_content_events:
+                            yield event
+                            yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
+                            yield "data: [DONE]\n\n"
+                            return
+
+                    if self._has_completed_async_task(tool_states):
+                        yield self._chunk_sse(completion_id, created, request.model, {"content": self._completed_async_task_message(tool_states)}, None)
                         yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
                         yield "data: [DONE]\n\n"
                         return
@@ -393,10 +571,18 @@ class LangChainMcpAgent:
                         name = str(tool_call.get("name", ""))
                         tool = tools.get(name)
                         logger.info("LangChain MCP Agent stream tool call: name=%s args=%s", name, _summarize_tool_arguments(tool_call.get("args", {}) or {}))
+                        arguments = tool_call.get("args", {}) or {}
+                        image_tool = _is_image_tool(tool, name)
+                        if image_tool:
+                            yield self._event_sse(self._mcp_image_start_event(name, arguments))
                         if tool is None:
                             result = f"工具 {name} 不存在"
                         else:
-                            result = await tool.ainvoke(tool_call.get("args", {}) or {})
+                            result = await tool.ainvoke(arguments)
+                        if image_tool:
+                            image_poll_count += 1
+                            yield self._event_sse(self._mcp_image_result_event(name, result, image_poll_count))
+                        self._remember_tool_result_state(tool_states, name, result)
                         messages.append(
                             ToolMessage(
                                 content=str(result),
@@ -404,12 +590,18 @@ class LangChainMcpAgent:
                                 name=name,
                             )
                         )
+                        if self._has_completed_async_task(tool_states):
+                            yield self._chunk_sse(completion_id, created, request.model, {"content": self._completed_async_task_message(tool_states)}, None)
+                            yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
+                            yield "data: [DONE]\n\n"
+                            return
 
+                final_content = self._completed_async_task_message(tool_states) if self._has_completed_async_task(tool_states) else self._tool_rounds_exhausted_message(tool_states)
                 yield self._chunk_sse(
                     completion_id,
                     created,
                     request.model,
-                    {"content": "工具调用轮次过多，已停止。请把问题拆小后再试。"},
+                    {"content": final_content},
                     None,
                 )
                 yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
@@ -419,8 +611,303 @@ class LangChainMcpAgent:
             yield "data: [DONE]\n\n"
         except Exception as exception:
             logger.exception("LangChain MCP Agent stream failed: model=%s", request.model)
-            yield self._error_sse(request, str(exception) or exception.__class__.__name__, "mcp_agent_error")
+            yield self._error_sse(request, _exception_message(exception), "mcp_agent_error")
             yield "data: [DONE]\n\n"
+
+    async def _complete_responses_chat(self, request: ChatCompletionRequest) -> dict[str, Any]:
+        try:
+            async with McpConnectionManager(self._config_path()) as manager:
+                tools = {tool.name: tool for tool in manager.tools}
+                input_items = self._responses_input(request, manager.tools)
+                logger.info(
+                    "Responses MCP Agent request start: model=%s upstream_model=%s tools=%s",
+                    request.model,
+                    self._resolve_model_name(request),
+                    [tool.name for tool in manager.tools],
+                )
+
+                response: dict[str, Any] = {}
+                tool_states: list[ToolResultState] = []
+                completion_instruction_sent = False
+                round_index = 0
+                while round_index < self._tool_round_limit(tool_states):
+                    if self._has_completed_async_task(tool_states) and not completion_instruction_sent:
+                        input_items.append({"role": "system", "content": self._async_task_completion_instruction(tool_states)})
+                        completion_instruction_sent = True
+                    if self._has_pending_async_task(tool_states):
+                        await self._wait_before_async_task_poll()
+                    round_index += 1
+                    response = await self._post_responses(request, input_items, manager.tools)
+                    tool_calls = self._responses_tool_calls(response)
+                    if not tool_calls:
+                        if self._should_continue_async_task_poll(tool_states, round_index):
+                            input_items.extend(self._responses_message_items(response))
+                            input_items.append({"role": "system", "content": self._async_task_poll_instruction(manager.tools)})
+                            continue
+                        return self._responses_to_chat_completion(request, response)
+
+                    if self._has_completed_async_task(tool_states):
+                        return self._plain_response(request, self._completed_async_task_message(tool_states))
+
+                    input_items.extend(self._responses_function_call_items(response))
+                    for tool_call in tool_calls:
+                        name = str(tool_call.get("name") or "")
+                        tool = tools.get(name)
+                        logger.info("Responses MCP Agent tool call: name=%s args=%s", name, _summarize_tool_arguments(tool_call.get("arguments", {}) or {}))
+                        if tool is None:
+                            result = f"工具 {name} 不存在"
+                        else:
+                            result = await tool.ainvoke(tool_call.get("arguments", {}) or {})
+                        self._remember_tool_result_state(tool_states, name, result)
+                        input_items.append(
+                            {
+                                "type": "function_call_output",
+                                "call_id": str(tool_call.get("call_id") or f"call_{uuid.uuid4().hex}"),
+                                "output": result,
+                            }
+                        )
+                        if self._has_completed_async_task(tool_states):
+                            return self._plain_response(request, self._completed_async_task_message(tool_states))
+
+                if self._has_completed_async_task(tool_states):
+                    return self._plain_response(request, self._completed_async_task_message(tool_states))
+                return self._plain_response(request, self._tool_rounds_exhausted_message(tool_states))
+        except GatewayError:
+            raise
+        except Exception as exception:
+            logger.exception("Responses MCP Agent request failed: model=%s", request.model)
+            raise GatewayError(_exception_message(exception), error_type="mcp_agent_error", code="mcp_agent_failed") from exception
+
+    async def _stream_responses_chat_completion(self, request: ChatCompletionRequest) -> AsyncIterator[str]:
+        completion_id = f"chatcmpl-{uuid.uuid4().hex}"
+        created = int(time.time())
+        try:
+            async with McpConnectionManager(self._config_path()) as manager:
+                tools = {tool.name: tool for tool in manager.tools}
+                input_items = self._responses_input(request, manager.tools)
+                logger.info(
+                    "Responses MCP Agent stream start: model=%s upstream_model=%s tools=%s",
+                    request.model,
+                    self._resolve_model_name(request),
+                    [tool.name for tool in manager.tools],
+                )
+
+                tool_states: list[ToolResultState] = []
+                image_poll_count = 0
+                completion_instruction_sent = False
+                round_index = 0
+                while round_index < self._tool_round_limit(tool_states):
+                    if self._has_completed_async_task(tool_states) and not completion_instruction_sent:
+                        input_items.append({"role": "system", "content": self._async_task_completion_instruction(tool_states)})
+                        completion_instruction_sent = True
+                    if self._has_pending_async_task(tool_states):
+                        await self._wait_before_async_task_poll()
+                    round_index += 1
+                    response = await self._post_responses(request, input_items, manager.tools)
+                    tool_calls = self._responses_tool_calls(response)
+                    if not tool_calls:
+                        if self._should_continue_async_task_poll(tool_states, round_index):
+                            input_items.extend(self._responses_message_items(response))
+                            input_items.append({"role": "system", "content": self._async_task_poll_instruction(manager.tools)})
+                            continue
+                        content = self._responses_output_text(response)
+                        if content:
+                            yield self._chunk_sse(completion_id, created, request.model, {"content": content}, None)
+                        yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
+                        yield "data: [DONE]\n\n"
+                        return
+
+                    if self._has_completed_async_task(tool_states):
+                        yield self._chunk_sse(completion_id, created, request.model, {"content": self._completed_async_task_message(tool_states)}, None)
+                        yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
+                        yield "data: [DONE]\n\n"
+                        return
+
+                    input_items.extend(self._responses_function_call_items(response))
+                    for tool_call in tool_calls:
+                        name = str(tool_call.get("name") or "")
+                        tool = tools.get(name)
+                        arguments = tool_call.get("arguments", {}) or {}
+                        logger.info("Responses MCP Agent stream tool call: name=%s args=%s", name, _summarize_tool_arguments(arguments))
+                        image_tool = _is_image_tool(tool, name)
+                        if image_tool:
+                            yield self._event_sse(self._mcp_image_start_event(name, arguments))
+                        if tool is None:
+                            result = f"工具 {name} 不存在"
+                        else:
+                            result = await tool.ainvoke(arguments)
+                        if image_tool:
+                            image_poll_count += 1
+                            yield self._event_sse(self._mcp_image_result_event(name, result, image_poll_count))
+                        self._remember_tool_result_state(tool_states, name, result)
+                        input_items.append(
+                            {
+                                "type": "function_call_output",
+                                "call_id": str(tool_call.get("call_id") or f"call_{uuid.uuid4().hex}"),
+                                "output": result,
+                            }
+                        )
+                        if self._has_completed_async_task(tool_states):
+                            yield self._chunk_sse(completion_id, created, request.model, {"content": self._completed_async_task_message(tool_states)}, None)
+                            yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
+                            yield "data: [DONE]\n\n"
+                            return
+
+                final_content = self._completed_async_task_message(tool_states) if self._has_completed_async_task(tool_states) else self._tool_rounds_exhausted_message(tool_states)
+                yield self._chunk_sse(
+                    completion_id,
+                    created,
+                    request.model,
+                    {"content": final_content},
+                    None,
+                )
+            yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
+            yield "data: [DONE]\n\n"
+        except GatewayError as error:
+            yield self._error_sse(request, error.message, error.error_type)
+            yield "data: [DONE]\n\n"
+        except Exception as exception:
+            logger.exception("Responses MCP Agent stream failed: model=%s", request.model)
+            yield self._error_sse(request, _exception_message(exception), "mcp_agent_error")
+            yield "data: [DONE]\n\n"
+
+    async def _post_responses(
+        self,
+        request: ChatCompletionRequest,
+        input_items: list[dict[str, Any]],
+        tools: list[McpAgentTool],
+    ) -> dict[str, Any]:
+        payload = self._responses_payload(request, input_items, tools)
+        async with httpx.AsyncClient(timeout=self.settings.request_timeout_seconds) as client:
+            response = await client.post(
+                f"{require_request_v1_base_url(request)}/responses",
+                headers={
+                    "Accept": "application/json",
+                    "Authorization": f"Bearer {require_request_api_key(request)}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+            )
+        if response.status_code >= 400:
+            raise GatewayError(self._upstream_error_message(response), error_type="upstream_error", code="model_gateway_failed")
+        return response.json()
+
+    def _responses_payload(
+        self,
+        request: ChatCompletionRequest,
+        input_items: list[dict[str, Any]],
+        tools: list[McpAgentTool],
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": self._resolve_model_name(request),
+            "input": input_items,
+            "tools": [tool.to_responses_tool() for tool in tools],
+            "tool_choice": self._extra(request, "tool_choice") or "auto",
+            "stream": False,
+        }
+        for key in ("temperature", "top_p", "presence_penalty", "frequency_penalty"):
+            value = self._extra(request, key)
+            if value is not None:
+                payload[key] = value
+        max_tokens = self._extra(request, "max_tokens")
+        if max_tokens is not None:
+            payload["max_output_tokens"] = max_tokens
+        reasoning_effort = self._extra(request, "reasoning_effort")
+        if reasoning_effort is not None:
+            payload["reasoning"] = {"effort": reasoning_effort}
+        return payload
+
+    def _responses_input(self, request: ChatCompletionRequest, tools: list[McpAgentTool]) -> list[dict[str, Any]]:
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": DEFAULT_MCP_AGENT_PROMPT},
+            {"role": "system", "content": self._tool_context(tools)},
+        ]
+        for message in request.messages:
+            role = message.role
+            content = message.content
+            if role == "tool":
+                call_id = str(getattr(message, "tool_call_id", "") or "")
+                if call_id:
+                    messages.append({"type": "function_call_output", "call_id": call_id, "output": str(content or "")})
+                continue
+            messages.append({"role": role if role in {"system", "user", "assistant"} else "user", "content": content or ""})
+        return messages
+
+    def _responses_function_call_items(self, response: dict[str, Any]) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        output = response.get("output")
+        if not isinstance(output, list):
+            return results
+        for item in output:
+            if isinstance(item, dict) and item.get("type") == "function_call":
+                results.append(item)
+        return results
+
+    def _responses_message_items(self, response: dict[str, Any]) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        output = response.get("output")
+        if not isinstance(output, list):
+            return results
+        for item in output:
+            if isinstance(item, dict) and item.get("type") == "message":
+                results.append(item)
+        return results
+
+    def _responses_tool_calls(self, response: dict[str, Any]) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        for item in self._responses_function_call_items(response):
+            name = str(item.get("name") or "")
+            if not name:
+                continue
+            arguments = item.get("arguments", {})
+            if isinstance(arguments, str) and arguments.strip():
+                try:
+                    parsed_arguments = json.loads(arguments)
+                except json.JSONDecodeError as exception:
+                    raise GatewayError("工具参数不是合法 JSON", error_type="tool_argument_error", code="invalid_tool_arguments") from exception
+                arguments = parsed_arguments if isinstance(parsed_arguments, dict) else {"value": parsed_arguments}
+            elif not isinstance(arguments, dict):
+                arguments = {}
+            results.append(
+                {
+                    "call_id": str(item.get("call_id") or item.get("id") or f"call_{uuid.uuid4().hex}"),
+                    "name": name,
+                    "arguments": arguments,
+                }
+            )
+        return results
+
+    def _responses_to_chat_completion(self, request: ChatCompletionRequest, response: dict[str, Any]) -> dict[str, Any]:
+        return self._plain_response(request, self._responses_output_text(response), usage=response.get("usage") if isinstance(response.get("usage"), dict) else None)
+
+    def _responses_output_text(self, response: dict[str, Any]) -> str:
+        output_text = response.get("output_text")
+        if output_text is not None:
+            return str(output_text)
+        output = response.get("output")
+        if not isinstance(output, list):
+            return ""
+        parts: list[str] = []
+        for item in output:
+            if not isinstance(item, dict):
+                continue
+            content = item.get("content")
+            if not isinstance(content, list):
+                continue
+            for part in content:
+                if isinstance(part, dict) and part.get("text") is not None:
+                    parts.append(str(part["text"]))
+        return "".join(parts)
+
+    def _upstream_error_message(self, response: httpx.Response) -> str:
+        try:
+            payload = response.json()
+        except Exception:
+            return f"上游模型调用失败: HTTP {response.status_code}"
+        error = payload.get("error") if isinstance(payload, dict) else None
+        if isinstance(error, dict) and error.get("message"):
+            return str(error["message"])
+        return f"上游模型调用失败: HTTP {response.status_code}"
 
     def _config_path(self) -> Path:
         if not self.settings.mcp_config_path:
@@ -468,8 +955,160 @@ class LangChainMcpAgent:
     def _extra(self, request: ChatCompletionRequest, key: str) -> Any:
         return request_extra(request, key)
 
-    def _messages(self, request: ChatCompletionRequest) -> list[BaseMessage]:
-        messages: list[BaseMessage] = [SystemMessage(content=DEFAULT_MCP_AGENT_PROMPT)]
+    def _remember_tool_result_state(self, states: list[ToolResultState], tool_name: str, result: Any) -> None:
+        state = _tool_result_state(tool_name, str(result))
+        if state is not None:
+            states.append(state)
+
+    def _mcp_image_start_event(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "type": "mcp_tool_start",
+            "category": "image",
+            "status": "generating",
+            "message": "正在调用 MCP 图像工具生成图片",
+            "tool_name": tool_name,
+            "arguments": arguments,
+        }
+
+    def _mcp_image_result_event(
+        self,
+        tool_name: str,
+        result: Any,
+        poll_count: int,
+        error_message: str | None = None,
+    ) -> dict[str, Any]:
+        result_text = str(result)
+        parsed_result = _json_result(result_text) or {"text": result_text}
+        state = _tool_result_state(tool_name, result_text)
+        pending = bool(state and self._has_pending_async_task([state]))
+        failed = bool(error_message)
+        completed = not failed and not pending
+        return {
+            "type": "mcp_tool_result",
+            "category": "image",
+            "status": "error" if failed else ("pending" if pending else "done"),
+            "message": error_message or ("图片任务仍在生成中" if pending else "图片生成结果已返回"),
+            "tool_name": tool_name,
+            "result": parsed_result,
+            "poll_count": poll_count,
+            "completed": completed,
+            "failed": failed,
+            "timed_out": False,
+            "error_message": error_message,
+            "clear_card": failed,
+        }
+
+    def _tool_round_limit(self, states: list[ToolResultState]) -> int:
+        if self._has_pending_async_task(states):
+            return max(self.settings.max_tool_rounds, self.settings.async_task_max_tool_rounds)
+        return self.settings.max_tool_rounds
+
+    def _should_continue_async_task_poll(self, states: list[ToolResultState], round_index: int) -> bool:
+        return self._has_pending_async_task(states) and round_index < self._tool_round_limit(states)
+
+    def _has_pending_async_task(self, states: list[ToolResultState]) -> bool:
+        for state in reversed(states):
+            if not state.task_ids:
+                continue
+            if state.urls:
+                return False
+            if not state.statuses:
+                return True
+            normalized_statuses = {status.strip().lower() for status in state.statuses}
+            if normalized_statuses & ASYNC_TASK_PENDING_STATUSES:
+                return True
+        return False
+
+    def _has_completed_async_task(self, states: list[ToolResultState]) -> bool:
+        for state in reversed(states):
+            if not state.task_ids:
+                continue
+            if state.urls:
+                return True
+            normalized_statuses = {status.strip().lower() for status in state.statuses}
+            if normalized_statuses & ASYNC_TASK_COMPLETED_STATUSES:
+                return True
+        return False
+
+    async def _wait_before_async_task_poll(self) -> None:
+        interval = self.settings.async_task_poll_interval_seconds
+        if interval > 0:
+            await asyncio.sleep(interval)
+
+    def _async_task_poll_instruction(self, tools: list[McpAgentTool]) -> str:
+        return (
+            "上一轮 MCP 工具返回了仍在运行的异步任务。不要询问用户是否查询状态；"
+            "请根据可用 MCP 工具清单自行选择合适的任务查询/状态查询工具继续轮询。"
+            "如果工具清单中没有可用的查询工具，或轮询后任务仍未完成，再把任务 id 和当前状态返回给用户。"
+            f"\n{self._tool_context(tools)}"
+        )
+
+    def _async_task_completion_instruction(self, states: list[ToolResultState]) -> str:
+        return (
+            "上一轮 MCP 工具已经返回异步任务的完成结果。不要继续调用同一个任务查询工具；"
+            "请直接基于已返回的 URL 或完成状态给用户最终答案。"
+            f"\n{self._completed_async_task_message(states)}"
+        )
+
+    def _completed_async_task_message(self, states: list[ToolResultState]) -> str:
+        completed_states = [state for state in states if state.task_ids and (state.urls or ({status.strip().lower() for status in state.statuses} & ASYNC_TASK_COMPLETED_STATUSES))]
+        if not completed_states:
+            return "异步任务已完成。"
+
+        lines = ["图片任务已完成。"]
+        seen_urls: set[str] = set()
+        for state in completed_states[-3:]:
+            detail_parts: list[str] = []
+            if state.task_ids:
+                detail_parts.append("任务ID: " + ", ".join(state.task_ids))
+            if state.statuses:
+                detail_parts.append("状态: " + ", ".join(state.statuses))
+            urls = [url for url in state.urls if url not in seen_urls]
+            seen_urls.update(urls)
+            if urls:
+                detail_parts.append("URL: " + ", ".join(urls[:3]))
+            if detail_parts:
+                lines.append("- " + "；".join(detail_parts))
+        return "\n".join(lines)
+
+    def _tool_rounds_exhausted_message(self, states: list[ToolResultState]) -> str:
+        message = "工具调用轮次过多，已停止。请把问题拆小后再试。"
+        if not states:
+            return message
+
+        lines = [message, "已保留最近工具返回的任务状态，后续可用这些信息继续查询："]
+        for state in states[-5:]:
+            detail_parts: list[str] = []
+            if state.task_ids:
+                detail_parts.append("任务ID: " + ", ".join(state.task_ids))
+            if state.statuses:
+                detail_parts.append("状态: " + ", ".join(state.statuses))
+            if state.urls:
+                detail_parts.append("URL: " + ", ".join(state.urls[:3]))
+            if detail_parts:
+                lines.append(f"- {state.tool_name}: " + "；".join(detail_parts))
+        return "\n".join(lines)
+
+    def _tool_context(self, tools: list[McpAgentTool]) -> str:
+        if not tools:
+            return "当前已加载的 MCP 工具清单为空。"
+
+        lines = [f"当前已加载的 MCP 工具清单，共 {len(tools)} 个："]
+        for tool in tools:
+            name = str(getattr(tool, "name", "") or "unknown")
+            mcp_name = str(getattr(tool, "mcp_name", "") or "")
+            description = str(getattr(tool, "description", "") or "无描述")
+            if mcp_name and mcp_name != name:
+                lines.append(f"- {name}（MCP: {mcp_name}）：{description}")
+            else:
+                lines.append(f"- {name}：{description}")
+        return "\n".join(lines)
+
+    def _messages(self, request: ChatCompletionRequest, tools: list[McpAgentTool]) -> list[BaseMessage]:
+        messages: list[BaseMessage] = [
+            SystemMessage(content=DEFAULT_MCP_AGENT_PROMPT),
+            SystemMessage(content=self._tool_context(tools)),
+        ]
         for message in request.messages:
             role = message.role
             content = message.content
@@ -566,6 +1205,9 @@ class LangChainMcpAgent:
             "model": model,
             "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
         }
+        return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+    def _event_sse(self, event: dict[str, Any]) -> str:
         return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
     def _error_sse(self, request: ChatCompletionRequest, message: str, error_type: str) -> str:

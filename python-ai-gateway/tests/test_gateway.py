@@ -20,6 +20,8 @@ def isolated_gateway_env(monkeypatch: pytest.MonkeyPatch):
         "AI_GATEWAY_JAVA_INTERNAL_BASE_URL",
         "AI_GATEWAY_JAVA_INTERNAL_TOKEN",
         "AI_GATEWAY_MAX_TOOL_ROUNDS",
+        "AI_GATEWAY_ASYNC_TASK_MAX_TOOL_ROUNDS",
+        "AI_GATEWAY_ASYNC_TASK_POLL_INTERVAL_SECONDS",
     ):
         monkeypatch.delenv(key, raising=False)
     get_settings.cache_clear()
@@ -51,6 +53,17 @@ def test_chat_completion_requires_java_supplied_upstream() -> None:
     payload = response.json()
     assert response.status_code == 400
     assert payload["error"]["code"] == "request_upstream_base_url_missing"
+
+
+def test_settings_load_async_task_polling_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AI_GATEWAY_ASYNC_TASK_MAX_TOOL_ROUNDS", "50")
+    monkeypatch.setenv("AI_GATEWAY_ASYNC_TASK_POLL_INTERVAL_SECONDS", "5")
+    get_settings.cache_clear()
+
+    settings = get_settings()
+
+    assert settings.async_task_max_tool_rounds == 50
+    assert settings.async_task_poll_interval_seconds == 5
 
 
 def test_langchain_mcp_agent_calls_mcp_tool(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
@@ -135,6 +148,82 @@ def test_langchain_mcp_agent_calls_mcp_tool(monkeypatch: pytest.MonkeyPatch, tmp
     assert payload["choices"][0]["message"]["role"] == "assistant"
 
 
+def test_langchain_mcp_agent_gives_model_tool_context(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from langchain_core.messages import AIMessage
+
+    from app.services import mcp_agent
+
+    config_path = tmp_path / "mcp_config.json"
+    config_path.write_text('{"mcpServers":{"test":{}}}', encoding="utf-8")
+
+    class FakeTool:
+        name = "test_echo"
+        mcp_name = "echo"
+        description = "[test] Echo input"
+
+        def to_openai_tool(self):
+            return {
+                "type": "function",
+                "function": {
+                    "name": self.name,
+                    "description": self.description,
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+
+    class FakeManager:
+        def __init__(self, path):
+            self.path = path
+            self.tools = [FakeTool()]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    class FakeBoundModel:
+        async def ainvoke(self, messages):
+            context = "\n".join(str(getattr(message, "content", "")) for message in messages)
+            assert "当前已加载的 MCP 工具清单" in context
+            assert "test_echo" in context
+            assert "[test] Echo input" in context
+            return AIMessage(content="当前可用工具包括 test_echo。")
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def bind_tools(self, tools):
+            assert tools[0]["function"]["name"] == "test_echo"
+            return FakeBoundModel()
+
+    monkeypatch.setenv("AI_GATEWAY_ENGINE", "langchain")
+    monkeypatch.setenv("AI_GATEWAY_MCP_AGENT_ENABLED", "true")
+    monkeypatch.setenv("AI_GATEWAY_MCP_CONFIG_PATH", str(config_path))
+    monkeypatch.setattr(mcp_agent, "McpConnectionManager", FakeManager)
+    monkeypatch.setattr(mcp_agent, "ChatOpenAI", FakeChatOpenAI)
+    get_settings.cache_clear()
+
+    client = TestClient(app)
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "gpt-test",
+            "base_url": "https://example.com",
+            "api_key": "sk-test",
+            "messages": [{"role": "user", "content": "列出当前 MCP 工具列表"}],
+            "stream": False,
+        },
+    )
+
+    payload = response.json()
+    content = payload["choices"][0]["message"]["content"]
+    assert response.status_code == 200
+    assert "当前可用工具包括 test_echo" in content
+    assert "test_echo" in content
+
+
 def test_langchain_mcp_agent_streams_model_chunks_before_completion(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     from langchain_core.messages import AIMessageChunk
 
@@ -213,6 +302,89 @@ def test_langchain_mcp_agent_streams_model_chunks_before_completion(monkeypatch:
 
     assert '"content": "first "' in first
     assert '"content": "chunk"' in second
+
+
+def test_langchain_mcp_agent_stream_gives_model_tool_context(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from langchain_core.messages import AIMessageChunk
+
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services import mcp_agent
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    config_path = tmp_path / "mcp_config.json"
+    config_path.write_text('{"mcpServers":{"test":{}}}', encoding="utf-8")
+
+    class FakeTool:
+        name = "test_echo"
+        mcp_name = "echo"
+        description = "[test] Echo input"
+
+        def to_openai_tool(self):
+            return {
+                "type": "function",
+                "function": {
+                    "name": self.name,
+                    "description": self.description,
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+
+    class FakeManager:
+        def __init__(self, path):
+            self.path = path
+            self.tools = [FakeTool()]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    class FakeBoundModel:
+        async def astream(self, messages):
+            context = "\n".join(str(getattr(message, "content", "")) for message in messages)
+            assert "当前已加载的 MCP 工具清单" in context
+            assert "test_echo" in context
+            yield AIMessageChunk(content="当前可用工具包括 test_echo。")
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def bind_tools(self, tools):
+            assert tools[0]["function"]["name"] == "test_echo"
+            return FakeBoundModel()
+
+    monkeypatch.setattr(mcp_agent, "McpConnectionManager", FakeManager)
+    monkeypatch.setattr(mcp_agent, "ChatOpenAI", FakeChatOpenAI)
+
+    settings = Settings(
+        engine="langchain",
+        mcp_agent_enabled=True,
+        mcp_config_path=str(config_path),
+    )
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "gpt-test",
+            "base_url": "https://example.com",
+            "api_key": "sk-test",
+            "messages": [{"role": "user", "content": "有哪些可用工具"}],
+            "stream": True,
+        }
+    )
+
+    async def read_stream() -> str:
+        chunks = []
+        async for chunk in LangChainMcpAgent(settings).stream_chat_completion(request):
+            chunks.append(chunk)
+        return "".join(chunks)
+
+    body = asyncio.run(read_stream())
+
+    assert "当前可用工具包括 test_echo" in body
+    assert "test_echo" in body
+    assert "data: [DONE]" in body
 
 
 def test_langchain_mcp_agent_stream_executes_tool_calls(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
@@ -308,6 +480,369 @@ def test_langchain_mcp_agent_stream_executes_tool_calls(monkeypatch: pytest.Monk
     assert "data: [DONE]" in body
 
 
+def test_langchain_mcp_agent_preserves_task_id_when_tool_rounds_exhaust(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from langchain_core.messages import AIMessage
+
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services import mcp_agent
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    config_path = tmp_path / "mcp_config.json"
+    config_path.write_text('{"mcpServers":{"test":{}}}', encoding="utf-8")
+
+    class FakeTool:
+        name = "test_image"
+        mcp_name = "image"
+        description = "[test] Generate image"
+        input_schema = {"type": "object", "properties": {}}
+
+        def to_openai_tool(self):
+            return {
+                "type": "function",
+                "function": {
+                    "name": self.name,
+                    "description": self.description,
+                    "parameters": self.input_schema,
+                },
+            }
+
+        async def ainvoke(self, arguments):
+            return '{"id":"task-123","status":"running"}'
+
+    class FakeManager:
+        def __init__(self, path):
+            self.path = path
+            self.tools = [FakeTool()]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    class FakeBoundModel:
+        async def ainvoke(self, messages):
+            return AIMessage(
+                content="",
+                tool_calls=[{"name": "test_image", "args": {}, "id": "call_1"}],
+            )
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def bind_tools(self, tools):
+            return FakeBoundModel()
+
+    monkeypatch.setattr(mcp_agent, "McpConnectionManager", FakeManager)
+    monkeypatch.setattr(mcp_agent, "ChatOpenAI", FakeChatOpenAI)
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "gpt-test",
+            "base_url": "https://example.com",
+            "api_key": "sk-test",
+            "messages": [{"role": "user", "content": "生成图片"}],
+        }
+    )
+
+    response = asyncio.run(
+        LangChainMcpAgent(
+            Settings(
+                engine="langchain",
+                mcp_agent_enabled=True,
+                mcp_config_path=str(config_path),
+                max_tool_rounds=1,
+                async_task_max_tool_rounds=1,
+            )
+        ).complete_chat(request)
+    )
+
+    content = response["choices"][0]["message"]["content"]
+    assert "工具调用轮次过多" in content
+    assert "task-123" in content
+    assert "running" in content
+
+
+def test_langchain_mcp_agent_uses_async_task_round_budget(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from langchain_core.messages import AIMessage
+
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services import mcp_agent
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    config_path = tmp_path / "mcp_config.json"
+    config_path.write_text('{"mcpServers":{"test":{}}}', encoding="utf-8")
+
+    class FakeTool:
+        name = "test_image"
+        mcp_name = "image"
+        description = "[test] Generate image"
+        input_schema = {"type": "object", "properties": {}}
+
+        def to_openai_tool(self):
+            return {
+                "type": "function",
+                "function": {
+                    "name": self.name,
+                    "description": self.description,
+                    "parameters": self.input_schema,
+                },
+            }
+
+        async def ainvoke(self, arguments):
+            return '{"id":"task-extended","status":"running"}'
+
+    class FakeManager:
+        def __init__(self, path):
+            self.path = path
+            self.tools = [FakeTool()]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    class FakeBoundModel:
+        def __init__(self):
+            self.calls = 0
+
+        async def ainvoke(self, messages):
+            self.calls += 1
+            if self.calls < 3:
+                return AIMessage(
+                    content="",
+                    tool_calls=[{"name": "test_image", "args": {}, "id": f"call_{self.calls}"}],
+                )
+            return AIMessage(content="done after async polling")
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def bind_tools(self, tools):
+            return FakeBoundModel()
+
+    monkeypatch.setattr(mcp_agent, "McpConnectionManager", FakeManager)
+    monkeypatch.setattr(mcp_agent, "ChatOpenAI", FakeChatOpenAI)
+    sleep_calls = []
+
+    async def fake_sleep(interval):
+        sleep_calls.append(interval)
+
+    monkeypatch.setattr(mcp_agent.asyncio, "sleep", fake_sleep)
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "gpt-test",
+            "base_url": "https://example.com",
+            "api_key": "sk-test",
+            "messages": [{"role": "user", "content": "生成图片"}],
+        }
+    )
+
+    response = asyncio.run(
+        LangChainMcpAgent(
+            Settings(
+                engine="langchain",
+                mcp_agent_enabled=True,
+                mcp_config_path=str(config_path),
+                max_tool_rounds=1,
+                async_task_max_tool_rounds=3,
+                async_task_poll_interval_seconds=5,
+            )
+        ).complete_chat(request)
+    )
+
+    assert response["choices"][0]["message"]["content"] == "done after async polling"
+    assert sleep_calls == [5.0, 5.0]
+
+
+def test_langchain_mcp_agent_stream_preserves_task_id_when_tool_rounds_exhaust(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from langchain_core.messages import AIMessageChunk
+
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services import mcp_agent
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    config_path = tmp_path / "mcp_config.json"
+    config_path.write_text('{"mcpServers":{"test":{}}}', encoding="utf-8")
+
+    class FakeTool:
+        name = "test_image"
+        mcp_name = "image"
+        description = "[test] Generate image"
+        input_schema = {"type": "object", "properties": {}}
+
+        def to_openai_tool(self):
+            return {
+                "type": "function",
+                "function": {
+                    "name": self.name,
+                    "description": self.description,
+                    "parameters": self.input_schema,
+                },
+            }
+
+        async def ainvoke(self, arguments):
+            return '{"id":"task-789","status":"running"}'
+
+    class FakeManager:
+        def __init__(self, path):
+            self.path = path
+            self.tools = [FakeTool()]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    class FakeBoundModel:
+        async def astream(self, messages):
+            yield AIMessageChunk(
+                content="",
+                tool_call_chunks=[{"name": "test_image", "args": "{}", "id": "call_1", "index": 0}],
+            )
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def bind_tools(self, tools):
+            return FakeBoundModel()
+
+    monkeypatch.setattr(mcp_agent, "McpConnectionManager", FakeManager)
+    monkeypatch.setattr(mcp_agent, "ChatOpenAI", FakeChatOpenAI)
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "gpt-test",
+            "base_url": "https://example.com",
+            "api_key": "sk-test",
+            "messages": [{"role": "user", "content": "生成图片"}],
+            "stream": True,
+        }
+    )
+
+    async def read_stream() -> str:
+        chunks = []
+        async for chunk in LangChainMcpAgent(
+                Settings(
+                    engine="langchain",
+                    mcp_agent_enabled=True,
+                    mcp_config_path=str(config_path),
+                    max_tool_rounds=1,
+                    async_task_max_tool_rounds=1,
+                )
+        ).stream_chat_completion(request):
+            chunks.append(chunk)
+        return "".join(chunks)
+
+    body = asyncio.run(read_stream())
+
+    assert "工具调用轮次过多" in body
+    assert "task-789" in body
+    assert "running" in body
+    assert "data: [DONE]" in body
+
+
+def test_langchain_mcp_agent_stream_emits_mcp_image_events(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from langchain_core.messages import AIMessageChunk
+
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services import mcp_agent
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    config_path = tmp_path / "mcp_config.json"
+    config_path.write_text('{"mcpServers":{"test":{}}}', encoding="utf-8")
+
+    class FakeTool:
+        name = "remote_mcp_generate_image"
+        mcp_name = "generate_image"
+        description = "[remote_mcp] 提交文生图任务"
+        input_schema = {"type": "object", "properties": {"prompt": {"type": "string"}}}
+
+        def to_openai_tool(self):
+            return {
+                "type": "function",
+                "function": {
+                    "name": self.name,
+                    "description": self.description,
+                    "parameters": self.input_schema,
+                },
+            }
+
+        async def ainvoke(self, arguments):
+            return '{"id":"task-image-1","status":"running"}'
+
+    class FakeManager:
+        def __init__(self, path):
+            self.path = path
+            self.tools = [FakeTool()]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    class FakeBoundModel:
+        async def astream(self, messages):
+            yield AIMessageChunk(
+                content="",
+                tool_call_chunks=[
+                    {"name": "remote_mcp_generate_image", "args": '{"prompt":"test"}', "id": "call_1", "index": 0}
+                ],
+            )
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def bind_tools(self, tools):
+            return FakeBoundModel()
+
+    monkeypatch.setattr(mcp_agent, "McpConnectionManager", FakeManager)
+    monkeypatch.setattr(mcp_agent, "ChatOpenAI", FakeChatOpenAI)
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "gpt-test",
+            "base_url": "https://example.com",
+            "api_key": "sk-test",
+            "messages": [{"role": "user", "content": "生成图片"}],
+            "stream": True,
+        }
+    )
+
+    async def read_stream() -> str:
+        chunks = []
+        async for chunk in LangChainMcpAgent(
+            Settings(
+                engine="langchain",
+                mcp_agent_enabled=True,
+                mcp_config_path=str(config_path),
+                max_tool_rounds=1,
+                async_task_max_tool_rounds=1,
+            )
+        ).stream_chat_completion(request):
+            chunks.append(chunk)
+        return "".join(chunks)
+
+    body = asyncio.run(read_stream())
+
+    assert '"type": "mcp_tool_start"' in body
+    assert '"type": "mcp_tool_result"' in body
+    assert '"category": "image"' in body
+    assert "task-image-1" in body
+
+
 def test_mcp_content_prefers_structured_content() -> None:
     from app.services.mcp_agent import _content_to_text
 
@@ -320,6 +855,19 @@ def test_mcp_content_prefers_structured_content() -> None:
 
     assert content.count('"items"') == 1
     assert "https://example.com/a.png" in content
+
+
+def test_mcp_connection_close_taskgroup_error_is_suppressed(tmp_path) -> None:
+    from app.services.mcp_agent import McpConnectionManager
+
+    class FakeExitStack:
+        async def aclose(self):
+            raise ExceptionGroup("unhandled errors in a TaskGroup", [RuntimeError("transport closed")])
+
+    manager = McpConnectionManager(tmp_path / "mcp_config.json")
+    manager.exit_stack = FakeExitStack()
+
+    asyncio.run(manager.__aexit__(None, None, None))
 
 
 def test_python_gateway_uses_request_level_upstream_for_mcp_agent() -> None:
@@ -389,6 +937,33 @@ def test_openai_compatible_client_uses_request_upstream_without_leaking_transpor
     assert "base_url" not in payload
     assert "api_key" not in payload
     assert "upstream_id" not in payload
+
+
+def test_openai_compatible_client_uses_responses_endpoint() -> None:
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services.openai_compatible_client import OpenAiCompatibleClient
+
+    settings = Settings()
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "real-model",
+            "base_url": "https://vendor.example.com/v1",
+            "api_key": "sk-vendor",
+            "endpoint": "/v1/responses",
+            "messages": [{"role": "user", "content": "hello"}],
+            "max_tokens": 64,
+        }
+    )
+    client = OpenAiCompatibleClient(settings)
+
+    payload = client._payload(request, stream=False)
+
+    assert client._v1_url(request, "/responses") == "https://vendor.example.com/v1/responses"
+    assert payload["input"] == [{"role": "user", "content": "hello"}]
+    assert payload["max_output_tokens"] == 64
+    assert "messages" not in payload
+    assert "endpoint" not in payload
 
 
 def test_openai_compatible_client_requires_java_supplied_upstream() -> None:
@@ -499,3 +1074,575 @@ def test_chat_with_function_tools_requires_java_supplied_upstream() -> None:
     payload = response.json()
     assert response.status_code == 400
     assert payload["error"]["code"] == "request_upstream_base_url_missing"
+
+
+def test_responses_mcp_agent_calls_mcp_tool(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services import mcp_agent
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    config_path = tmp_path / "mcp_config.json"
+    config_path.write_text('{"mcpServers":{"test":{}}}', encoding="utf-8")
+
+    class FakeTool:
+        name = "test_echo"
+        mcp_name = "echo"
+        description = "[test] Echo input"
+        input_schema = {"type": "object", "properties": {"text": {"type": "string"}}}
+
+        def to_responses_tool(self):
+            return {
+                "type": "function",
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.input_schema,
+            }
+
+        async def ainvoke(self, arguments):
+            return f"echo:{arguments['text']}"
+
+    class FakeManager:
+        def __init__(self, path):
+            self.path = path
+            self.tools = [FakeTool()]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    calls = []
+
+    async def fake_post_responses(self, request, input_items, tools):
+        calls.append(list(input_items))
+        if len(calls) == 1:
+            return {
+                "id": "resp_1",
+                "model": "real-model",
+                "output": [
+                    {
+                        "type": "function_call",
+                        "call_id": "call_1",
+                        "name": "test_echo",
+                        "arguments": '{"text":"hello"}',
+                    }
+                ],
+            }
+        assert any(item.get("type") == "function_call_output" and item.get("output") == "echo:hello" for item in input_items)
+        return {
+            "id": "resp_2",
+            "model": "real-model",
+            "output_text": "done",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": "done"}]}],
+        }
+
+    monkeypatch.setattr(mcp_agent, "McpConnectionManager", FakeManager)
+    monkeypatch.setattr(LangChainMcpAgent, "_post_responses", fake_post_responses)
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "logical-model",
+            "base_url": "https://vendor.example.com/v1",
+            "api_key": "sk-vendor",
+            "endpoint": "/v1/responses",
+            "messages": [{"role": "user", "content": "call tool"}],
+        }
+    )
+
+    response = asyncio.run(
+        LangChainMcpAgent(Settings(engine="langchain", mcp_agent_enabled=True, mcp_config_path=str(config_path))).complete_chat(request)
+    )
+
+    assert response["choices"][0]["message"]["content"] == "done"
+    assert len(calls) == 2
+
+
+def test_responses_mcp_agent_gives_model_tool_context(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services import mcp_agent
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    config_path = tmp_path / "mcp_config.json"
+    config_path.write_text('{"mcpServers":{"test":{}}}', encoding="utf-8")
+
+    class FakeTool:
+        name = "test_echo"
+        mcp_name = "echo"
+        description = "[test] Echo input"
+
+        def to_responses_tool(self):
+            return {
+                "type": "function",
+                "name": self.name,
+                "description": self.description,
+                "parameters": {"type": "object", "properties": {}},
+            }
+
+    class FakeManager:
+        def __init__(self, path):
+            self.path = path
+            self.tools = [FakeTool()]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    calls = []
+
+    async def fake_post_responses(self, request, input_items, tools):
+        calls.append(list(input_items))
+        context = "\n".join(str(item.get("content", "")) for item in input_items if isinstance(item, dict))
+        assert "当前已加载的 MCP 工具清单" in context
+        assert "test_echo" in context
+        return {
+            "id": "resp_1",
+            "model": "real-model",
+            "output_text": "当前可用工具包括 test_echo。",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": "当前可用工具包括 test_echo。"}]}],
+        }
+
+    monkeypatch.setattr(mcp_agent, "McpConnectionManager", FakeManager)
+    monkeypatch.setattr(LangChainMcpAgent, "_post_responses", fake_post_responses)
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "logical-model",
+            "base_url": "https://vendor.example.com/v1",
+            "api_key": "sk-vendor",
+            "endpoint": "/v1/responses",
+            "messages": [{"role": "user", "content": "查询 MCP 工具列表"}],
+        }
+    )
+
+    response = asyncio.run(
+        LangChainMcpAgent(Settings(engine="langchain", mcp_agent_enabled=True, mcp_config_path=str(config_path))).complete_chat(request)
+    )
+
+    content = response["choices"][0]["message"]["content"]
+    assert "当前可用工具包括 test_echo" in content
+    assert "test_echo" in content
+    assert len(calls) == 1
+
+
+def test_responses_mcp_agent_preserves_task_id_when_tool_rounds_exhaust(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services import mcp_agent
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    config_path = tmp_path / "mcp_config.json"
+    config_path.write_text('{"mcpServers":{"test":{}}}', encoding="utf-8")
+
+    class FakeTool:
+        name = "test_image"
+        mcp_name = "image"
+        description = "[test] Generate image"
+        input_schema = {"type": "object", "properties": {}}
+
+        def to_responses_tool(self):
+            return {
+                "type": "function",
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.input_schema,
+            }
+
+        async def ainvoke(self, arguments):
+            return '{"task_id":"task-456","status":"pending"}'
+
+    class FakeManager:
+        def __init__(self, path):
+            self.path = path
+            self.tools = [FakeTool()]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    async def fake_post_responses(self, request, input_items, tools):
+        return {
+            "id": "resp_1",
+            "model": "real-model",
+            "output": [
+                {
+                    "type": "function_call",
+                    "call_id": "call_1",
+                    "name": "test_image",
+                    "arguments": "{}",
+                }
+            ],
+        }
+
+    monkeypatch.setattr(mcp_agent, "McpConnectionManager", FakeManager)
+    monkeypatch.setattr(LangChainMcpAgent, "_post_responses", fake_post_responses)
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "logical-model",
+            "base_url": "https://vendor.example.com/v1",
+            "api_key": "sk-vendor",
+            "endpoint": "/v1/responses",
+            "messages": [{"role": "user", "content": "生成图片"}],
+        }
+    )
+
+    response = asyncio.run(
+        LangChainMcpAgent(
+            Settings(
+                engine="langchain",
+                mcp_agent_enabled=True,
+                mcp_config_path=str(config_path),
+                max_tool_rounds=1,
+                async_task_max_tool_rounds=1,
+            )
+        ).complete_chat(request)
+    )
+
+    content = response["choices"][0]["message"]["content"]
+    assert "工具调用轮次过多" in content
+    assert "task-456" in content
+    assert "pending" in content
+
+
+def test_responses_mcp_agent_stream_emits_mcp_image_events(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services import mcp_agent
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    config_path = tmp_path / "mcp_config.json"
+    config_path.write_text('{"mcpServers":{"remote_mcp":{}}}', encoding="utf-8")
+
+    class FakeTool:
+        name = "remote_mcp_generate_image"
+        mcp_name = "generate_image"
+        description = "[remote_mcp] 提交文生图任务"
+        input_schema = {"type": "object", "properties": {"prompt": {"type": "string"}}}
+
+        def to_responses_tool(self):
+            return {
+                "type": "function",
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.input_schema,
+            }
+
+        async def ainvoke(self, arguments):
+            return '{"id":"mcp-generate-test","status":"running","model":"gpt-image-2"}'
+
+    class FakeManager:
+        def __init__(self, path):
+            self.path = path
+            self.tools = [FakeTool()]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    async def fake_post_responses(self, request, input_items, tools):
+        return {
+            "id": "resp_1",
+            "model": "real-model",
+            "output": [
+                {
+                    "type": "function_call",
+                    "call_id": "call_1",
+                    "name": "remote_mcp_generate_image",
+                    "arguments": '{"prompt":"test image"}',
+                }
+            ],
+        }
+
+    monkeypatch.setattr(mcp_agent, "McpConnectionManager", FakeManager)
+    monkeypatch.setattr(LangChainMcpAgent, "_post_responses", fake_post_responses)
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "logical-model",
+            "base_url": "https://vendor.example.com/v1",
+            "api_key": "sk-vendor",
+            "endpoint": "/v1/responses",
+            "messages": [{"role": "user", "content": "生成图片"}],
+            "stream": True,
+        }
+    )
+
+    async def read_stream() -> str:
+        chunks = []
+        async for chunk in LangChainMcpAgent(
+            Settings(
+                engine="langchain",
+                mcp_agent_enabled=True,
+                mcp_config_path=str(config_path),
+                max_tool_rounds=1,
+                async_task_max_tool_rounds=1,
+            )
+        ).stream_chat_completion(request):
+            chunks.append(chunk)
+        return "".join(chunks)
+
+    body = asyncio.run(read_stream())
+
+    assert '"type": "mcp_tool_start"' in body
+    assert '"type": "mcp_tool_result"' in body
+    assert '"category": "image"' in body
+    assert '"status": "pending"' in body
+    assert "mcp-generate-test" in body
+    assert "data: [DONE]" in body
+
+
+def test_responses_mcp_agent_stream_continues_polling_when_model_asks_user(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services import mcp_agent
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    config_path = tmp_path / "mcp_config.json"
+    config_path.write_text('{"mcpServers":{"remote_mcp":{}}}', encoding="utf-8")
+
+    class GenerateTool:
+        name = "remote_mcp_generate_image"
+        mcp_name = "generate_image"
+        description = "[remote_mcp] 提交文生图任务"
+        input_schema = {"type": "object", "properties": {"prompt": {"type": "string"}}}
+
+        def to_responses_tool(self):
+            return {
+                "type": "function",
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.input_schema,
+            }
+
+        async def ainvoke(self, arguments):
+            return '{"id":"mcp-generate-auto","status":"running"}'
+
+    class QueryTool:
+        name = "remote_mcp_query_image_task"
+        mcp_name = "query_image_task"
+        description = "[remote_mcp] 查询图像任务状态"
+        input_schema = {"type": "object", "properties": {"task_id": {"type": "string"}}}
+
+        def to_responses_tool(self):
+            return {
+                "type": "function",
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.input_schema,
+            }
+
+        async def ainvoke(self, arguments):
+            assert arguments["task_id"] == "mcp-generate-auto"
+            return '{"id":"mcp-generate-auto","status":"succeeded","url":"https://example.com/image.png"}'
+
+    class FakeManager:
+        def __init__(self, path):
+            self.path = path
+            self.tools = [GenerateTool(), QueryTool()]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    calls = []
+
+    async def fake_post_responses(self, request, input_items, tools):
+        calls.append(list(input_items))
+        if len(calls) == 1:
+            return {
+                "id": "resp_1",
+                "model": "real-model",
+                "output": [
+                    {
+                        "type": "function_call",
+                        "call_id": "call_1",
+                        "name": "remote_mcp_generate_image",
+                        "arguments": '{"prompt":"test image"}',
+                    }
+                ],
+            }
+        if len(calls) == 2:
+            return {
+                "id": "resp_2",
+                "model": "real-model",
+                "output_text": "图片生成任务已提交。需要我帮您查询任务状态吗？",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [
+                            {
+                                "type": "output_text",
+                                "text": "图片生成任务已提交。需要我帮您查询任务状态吗？",
+                            }
+                        ],
+                    }
+                ],
+            }
+        if len(calls) == 3:
+            context = "\n".join(str(item.get("content", "")) for item in input_items if isinstance(item, dict))
+            assert "不要询问用户是否查询状态" in context
+            return {
+                "id": "resp_3",
+                "model": "real-model",
+                "output": [
+                    {
+                        "type": "function_call",
+                        "call_id": "call_2",
+                        "name": "remote_mcp_query_image_task",
+                        "arguments": '{"task_id":"mcp-generate-auto"}',
+                    }
+                ],
+            }
+        return {
+            "id": "resp_4",
+            "model": "real-model",
+            "output_text": "图片已生成：https://example.com/image.png",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": "图片已生成：https://example.com/image.png"}]}],
+        }
+
+    monkeypatch.setattr(mcp_agent, "McpConnectionManager", FakeManager)
+    monkeypatch.setattr(LangChainMcpAgent, "_post_responses", fake_post_responses)
+    sleep_calls = []
+
+    async def fake_sleep(interval):
+        sleep_calls.append(interval)
+
+    monkeypatch.setattr(mcp_agent.asyncio, "sleep", fake_sleep)
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "logical-model",
+            "base_url": "https://vendor.example.com/v1",
+            "api_key": "sk-vendor",
+            "endpoint": "/v1/responses",
+            "messages": [{"role": "user", "content": "生成图片"}],
+            "stream": True,
+        }
+    )
+
+    async def read_stream() -> str:
+        chunks = []
+        async for chunk in LangChainMcpAgent(
+            Settings(
+                engine="langchain",
+                mcp_agent_enabled=True,
+                mcp_config_path=str(config_path),
+                max_tool_rounds=1,
+                async_task_max_tool_rounds=4,
+                async_task_poll_interval_seconds=5,
+            )
+        ).stream_chat_completion(request):
+            chunks.append(chunk)
+        return "".join(chunks)
+
+    body = asyncio.run(read_stream())
+
+    assert "需要我帮您查询任务状态吗" not in body
+    assert "remote_mcp_query_image_task" in body
+    assert "https://example.com/image.png" in body
+    assert sleep_calls == [5.0, 5.0]
+
+
+def test_responses_mcp_agent_stream_stops_after_completed_image_result(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services import mcp_agent
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    config_path = tmp_path / "mcp_config.json"
+    config_path.write_text('{"mcpServers":{"remote_mcp":{}}}', encoding="utf-8")
+
+    class QueryTool:
+        name = "remote_mcp_query_image_task"
+        mcp_name = "query_image_task"
+        description = "[remote_mcp] 查询图像任务状态"
+        input_schema = {"type": "object", "properties": {"task_id": {"type": "string"}}}
+        call_count = 0
+
+        def to_responses_tool(self):
+            return {
+                "type": "function",
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.input_schema,
+            }
+
+        async def ainvoke(self, arguments):
+            self.call_count += 1
+            return '{"id":"mcp-generate-done","status":"succeeded","url":"https://example.com/done.png"}'
+
+    query_tool = QueryTool()
+
+    class FakeManager:
+        def __init__(self, path):
+            self.path = path
+            self.tools = [query_tool]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    calls = []
+
+    async def fake_post_responses(self, request, input_items, tools):
+        calls.append(list(input_items))
+        return {
+            "id": f"resp_{len(calls)}",
+            "model": "real-model",
+            "output": [
+                {
+                    "type": "function_call",
+                    "call_id": f"call_{len(calls)}",
+                    "name": "remote_mcp_query_image_task",
+                    "arguments": '{"task_id":"mcp-generate-done"}',
+                }
+            ],
+        }
+
+    monkeypatch.setattr(mcp_agent, "McpConnectionManager", FakeManager)
+    monkeypatch.setattr(LangChainMcpAgent, "_post_responses", fake_post_responses)
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "logical-model",
+            "base_url": "https://vendor.example.com/v1",
+            "api_key": "sk-vendor",
+            "endpoint": "/v1/responses",
+            "messages": [{"role": "user", "content": "查询图片任务"}],
+            "stream": True,
+        }
+    )
+
+    async def read_stream() -> str:
+        chunks = []
+        async for chunk in LangChainMcpAgent(
+            Settings(
+                engine="langchain",
+                mcp_agent_enabled=True,
+                mcp_config_path=str(config_path),
+                max_tool_rounds=4,
+                async_task_max_tool_rounds=4,
+            )
+        ).stream_chat_completion(request):
+            chunks.append(chunk)
+        return "".join(chunks)
+
+    body = asyncio.run(read_stream())
+
+    assert query_tool.call_count == 1
+    assert len(calls) == 1
+    assert body.count("https://example.com/done.png") == 2
+    assert "data: [DONE]" in body

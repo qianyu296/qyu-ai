@@ -30,8 +30,10 @@ cp .env.example .env
 - `AI_GATEWAY_MCP_CONFIG_PATH`：MCP Agent 使用的 `mcp_config.json` 路径，格式兼容 `langchain_mcp_terminal_agent/mcp_config.json`
 - `AI_GATEWAY_JAVA_INTERNAL_BASE_URL` / `AI_GATEWAY_JAVA_INTERNAL_TOKEN`：Python 调用 Java 内部工具执行接口的地址和服务 token
 - `AI_GATEWAY_MAX_TOOL_ROUNDS`：Python 工具循环最大轮数，默认 `8`
+- `AI_GATEWAY_ASYNC_TASK_MAX_TOOL_ROUNDS`：检测到异步任务仍在运行时使用的最大工具轮数，默认 `50`
+- `AI_GATEWAY_ASYNC_TASK_POLL_INTERVAL_SECONDS`：异步任务继续查询前的等待间隔，默认 `5`
 - `AI_GATEWAY_DEFAULT_MODEL`：模型列表探针返回的占位模型名，默认 `gpt-4o-mini`
-- `AI_GATEWAY_REQUEST_TIMEOUT_SECONDS`：非流式请求超时，默认 `120`
+- `AI_GATEWAY_REQUEST_TIMEOUT_SECONDS`：非流式请求超时，默认 `120`；如果启用长轮询异步任务，需要大于异步任务轮数乘以轮询间隔
 
 `.env` 包含密钥，已被 `.gitignore` 忽略；不要提交真实 API Key。
 

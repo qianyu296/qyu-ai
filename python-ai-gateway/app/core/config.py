@@ -31,6 +31,8 @@ class Settings(BaseModel):
     mcp_agent_enabled: bool = False
     mcp_config_path: str = ""
     max_tool_rounds: int = 8
+    async_task_max_tool_rounds: int = 50
+    async_task_poll_interval_seconds: float = 5.0
     default_model: str = "gpt-4o-mini"
     request_timeout_seconds: float = 120.0
 
@@ -54,6 +56,8 @@ def get_settings() -> Settings:
         mcp_agent_enabled=os.getenv("AI_GATEWAY_MCP_AGENT_ENABLED", "false").strip().lower() == "true",
         mcp_config_path=os.getenv("AI_GATEWAY_MCP_CONFIG_PATH", "").strip(),
         max_tool_rounds=max(1, int(os.getenv("AI_GATEWAY_MAX_TOOL_ROUNDS", "8"))),
+        async_task_max_tool_rounds=max(1, int(os.getenv("AI_GATEWAY_ASYNC_TASK_MAX_TOOL_ROUNDS", "50"))),
+        async_task_poll_interval_seconds=max(0.0, float(os.getenv("AI_GATEWAY_ASYNC_TASK_POLL_INTERVAL_SECONDS", "5"))),
         default_model=os.getenv("AI_GATEWAY_DEFAULT_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini",
         request_timeout_seconds=float(os.getenv("AI_GATEWAY_REQUEST_TIMEOUT_SECONDS", "120")),
     )
