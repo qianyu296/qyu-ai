@@ -9,7 +9,7 @@ import httpx
 from app.core.config import Settings
 from app.schemas.chat import ChatCompletionRequest
 from app.services.errors import GatewayError
-from app.services.upstream_routing import request_endpoint, request_uses_responses_api, require_request_api_key, require_request_v1_base_url, strip_transport_params
+from app.services.upstream_routing import request_endpoint, request_extra, request_uses_responses_api, require_request_api_key, require_request_v1_base_url, strip_transport_params
 
 
 class OpenAiCompatibleClient:
@@ -57,32 +57,40 @@ class OpenAiCompatibleClient:
             yield "data: [DONE]\n\n"
             return
 
-        async with httpx.AsyncClient(timeout=None) as client:
-            async with client.stream(
-                "POST",
-                url,
-                headers=headers,
-                json=payload,
-            ) as response:
-                if response.status_code >= 400:
-                    body = await response.aread()
-                    message = body.decode("utf-8", errors="replace") or f"HTTP {response.status_code}"
-                    yield self._error_sse(request, message, "upstream_stream_error", "model_gateway_failed")
-                    yield "data: [DONE]\n\n"
-                    return
+        try:
+            async with httpx.AsyncClient(timeout=self.settings.request_timeout_seconds) as client:
+                async with client.stream(
+                    "POST",
+                    url,
+                    headers=headers,
+                    json=payload,
+                ) as response:
+                    if response.status_code >= 400:
+                        body = await response.aread()
+                        message = body.decode("utf-8", errors="replace") or f"HTTP {response.status_code}"
+                        yield self._error_sse(request, message, "upstream_stream_error", "model_gateway_failed")
+                        yield "data: [DONE]\n\n"
+                        return
 
-                async for line in response.aiter_lines():
-                    if not line:
-                        yield "\n"
-                    elif line.startswith("data:"):
-                        if request_uses_responses_api(request):
-                            async for event in self._responses_stream_line_to_chat_sse(request, line):
-                                yield event
-                        else:
-                            yield f"{line}\n\n"
+                    async for line in response.aiter_lines():
+                        if not line:
+                            yield "\n"
+                        elif line.startswith("data:"):
+                            if request_uses_responses_api(request):
+                                async for event in self._responses_stream_line_to_chat_sse(request, line):
+                                    yield event
+                            else:
+                                yield f"{line}\n\n"
+        except httpx.TimeoutException:
+            yield self._error_sse(request, "上游模型流式响应超时", "upstream_stream_timeout", "model_gateway_timeout")
+            yield "data: [DONE]\n\n"
+        except httpx.HTTPError as exception:
+            yield self._error_sse(request, str(exception) or "上游模型流式连接失败", "upstream_stream_error", "model_gateway_failed")
+            yield "data: [DONE]\n\n"
 
     def _payload(self, request: ChatCompletionRequest, *, stream: bool) -> dict[str, Any]:
         payload = strip_transport_params(request.model_dump(exclude_none=True))
+        payload["messages"] = self._messages_with_images(request, payload.get("messages", []))
         payload["stream"] = stream
         if request_uses_responses_api(request):
             messages = payload.pop("messages", [])
@@ -97,6 +105,49 @@ class OpenAiCompatibleClient:
             if reasoning_effort is not None:
                 payload["reasoning"] = {"effort": reasoning_effort}
         return payload
+
+    def _messages_with_images(self, request: ChatCompletionRequest, messages: Any) -> list[Any]:
+        if not isinstance(messages, list):
+            messages = []
+        images = self._request_image_content_parts(request, responses=False)
+        if not images:
+            return messages
+
+        results = [dict(item) if isinstance(item, dict) else item for item in messages]
+        for index in range(len(results) - 1, -1, -1):
+            message = results[index]
+            if not isinstance(message, dict) or message.get("role") != "user":
+                continue
+            text_parts = self._chat_content_parts(message.get("content"))
+            message["content"] = [*text_parts, *images]
+            return results
+        results.append({"role": "user", "content": images})
+        return results
+
+    def _chat_content_parts(self, content: Any) -> list[dict[str, Any]]:
+        if isinstance(content, list):
+            return content
+        if content is None:
+            return []
+        text = str(content)
+        return [{"type": "text", "text": text}] if text else []
+
+    def _request_image_content_parts(self, request: ChatCompletionRequest, *, responses: bool) -> list[dict[str, Any]]:
+        files = request_extra(request, "files")
+        if not isinstance(files, list):
+            return []
+        parts: list[dict[str, Any]] = []
+        for item in files:
+            if not isinstance(item, dict):
+                continue
+            data_url = str(item.get("data_url") or item.get("dataUrl") or "")
+            if not data_url.startswith("data:image/"):
+                continue
+            if responses:
+                parts.append({"type": "input_image", "image_url": data_url})
+            else:
+                parts.append({"type": "image_url", "image_url": {"url": data_url}})
+        return parts
 
     def _headers(self, request: ChatCompletionRequest | None = None, *, accept: str) -> dict[str, str]:
         api_key = require_request_api_key(request)
@@ -126,7 +177,21 @@ class OpenAiCompatibleClient:
             if role == "assistant" and isinstance(tool_calls, list) and tool_calls:
                 results.extend(self._responses_function_calls(tool_calls))
                 continue
-            results.append({"role": role, "content": message.get("content") or ""})
+            content = message.get("content") or ""
+            if isinstance(content, list):
+                converted_content = []
+                for part in content:
+                    if isinstance(part, dict) and part.get("type") == "image_url":
+                        image_url = part.get("image_url")
+                        url = image_url.get("url") if isinstance(image_url, dict) else image_url
+                        if url:
+                            converted_content.append({"type": "input_image", "image_url": url})
+                    elif isinstance(part, dict) and part.get("type") == "text":
+                        converted_content.append({"type": "input_text", "text": str(part.get("text") or "")})
+                    else:
+                        converted_content.append(part)
+                content = converted_content
+            results.append({"role": role, "content": content})
         return results
 
     def _responses_function_calls(self, tool_calls: list[Any]) -> list[dict[str, Any]]:

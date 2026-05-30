@@ -11,18 +11,37 @@ import type {
 } from '@/types'
 import { apiClient, fetchChatCompletion } from './client'
 
+export function normalizeChatTitle(value: unknown, fallback = 'Untitled Chat') {
+  if (typeof value !== 'string') {
+    return fallback
+  }
+
+  const title = value.trim()
+  if (!title || ['null', 'undefined', 'nil'].includes(title.toLowerCase())) {
+    return fallback
+  }
+  return title
+}
+
+function normalizeChatListItem(item: ChatListItem): ChatListItem {
+  return {
+    ...item,
+    title: normalizeChatTitle(item.title),
+  }
+}
+
 function normalizeChatListPayload(payload: unknown): ChatListItem[] {
   if (Array.isArray(payload)) {
-    return payload as ChatListItem[]
+    return (payload as ChatListItem[]).map(normalizeChatListItem)
   }
 
   if (payload && typeof payload === 'object') {
     if ('items' in payload && Array.isArray((payload as { items?: unknown[] }).items)) {
-      return (payload as { items: ChatListItem[] }).items
+      return (payload as { items: ChatListItem[] }).items.map(normalizeChatListItem)
     }
 
     if ('data' in payload && Array.isArray((payload as { data?: unknown[] }).data)) {
-      return (payload as { data: ChatListItem[] }).data
+      return (payload as { data: ChatListItem[] }).data.map(normalizeChatListItem)
     }
   }
 
@@ -45,7 +64,7 @@ function normalizeChatPayload(payload: unknown): Chat {
 
     return {
       id: wrapper.id ?? wrapper.chat.id ?? '',
-      title: wrapper.title ?? wrapper.chat.title ?? 'Untitled Chat',
+      title: normalizeChatTitle(wrapper.title ?? wrapper.chat.title),
       models: [...(wrapper.chat.models ?? [])],
       system: wrapper.chat.system ?? '',
       params: { ...(wrapper.chat.params ?? {}) },
@@ -68,7 +87,11 @@ function normalizeChatPayload(payload: unknown): Chat {
     }
   }
 
-  return payload as Chat
+  const chat = payload as Chat
+  return {
+    ...chat,
+    title: normalizeChatTitle(chat.title),
+  }
 }
 
 export const chatApi = {

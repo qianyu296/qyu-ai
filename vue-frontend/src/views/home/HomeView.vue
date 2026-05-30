@@ -2,7 +2,7 @@
 import type { ApiError, ChatListItem, Model, SaveChatRequest } from '@/types'
 import { authApi } from '@/api/auth'
 import { getModelAvatarUrl } from '@/api/client'
-import { chatApi } from '@/api/chats'
+import { chatApi, normalizeChatTitle } from '@/api/chats'
 import { modelApi } from '@/api/models'
 import ChatNavbar from '@/components/chat/ChatNavbar.vue'
 import ModelSelector from '@/components/chat/ModelSelector.vue'
@@ -152,7 +152,7 @@ async function handleStartChat() {
     const created = await chatApi.create(payload)
     const listItem: ChatListItem = {
       id: created.id,
-      title: created.title,
+      title: normalizeChatTitle(created.title),
       user_id: authStore.user?.id ?? '',
       models: selectedModel.value ? [selectedModel.value.id] : [],
       updated_at: created.updated_at,

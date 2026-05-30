@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -77,6 +78,7 @@ def test_langchain_mcp_agent_includes_java_forwarded_files_in_message_context() 
                     "id": "file-1",
                     "filename": "input.png",
                     "content_type": "image/png",
+                    "url": "https://aiimage.example.com/uploads/input.png",
                     "data_url": "data:image/png;base64,abc",
                 }
             ],
@@ -84,11 +86,135 @@ def test_langchain_mcp_agent_includes_java_forwarded_files_in_message_context() 
     )
 
     messages = agent._messages(request, [])
-    context = "\n".join(str(getattr(message, "content", "")) for message in messages)
+    context = "\n".join(str(getattr(message, "content", "")) for message in messages[:-1])
 
     assert "Java 已随本次请求转发附件" in context
     assert "input.png" in context
-    assert "data:image/png;base64,abc" in context
+    assert "已内联图片数据" in context
+    assert "https://aiimage.example.com/uploads/input.png" not in context
+    assert "data:image/png;base64,abc" not in context
+
+    human_message = messages[-1]
+    assert getattr(human_message, "content") == [
+        {"type": "text", "text": "把这张图改成真人风"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}},
+    ]
+
+
+def test_mcp_agent_rewrites_attachment_image_urls_to_inline_images() -> None:
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    class FakeTool:
+        name = "remote_mcp_edit_image"
+        mcp_name = "edit_image"
+        description = "[remote_mcp] 编辑图片"
+
+    agent = LangChainMcpAgent(get_settings())
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "gpt-4o-mini",
+            "messages": [{"role": "user", "content": "把这张图改成动漫风"}],
+            "files": [
+                {
+                    "id": "file-1",
+                    "filename": "input.png",
+                    "content_type": "image/png",
+                    "url": "https://aiimage-1326440585.cos.accelerate.myqcloud.com/uploads/input.png",
+                    "data_url": "data:image/png;base64,abc",
+                }
+            ],
+        }
+    )
+
+    arguments = agent._tool_arguments(
+        request,
+        FakeTool(),
+        "remote_mcp_edit_image",
+        {
+            "prompt": "动漫风",
+            "image_urls": ["https://aiimage-1326440585.cos.accelerate.myqcloud.com/uploads/input.png"],
+        },
+    )
+
+    assert "image_urls" not in arguments
+    assert arguments["images"] == [
+        {
+            "data": "abc",
+            "filename": "input.png",
+            "mime_type": "image/png",
+        }
+    ]
+
+
+def test_openai_compatible_client_adds_image_files_to_last_user_message() -> None:
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services.openai_compatible_client import OpenAiCompatibleClient
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "gpt-4o-mini",
+            "base_url": "https://vendor.example.com/v1",
+            "api_key": "sk-test",
+            "messages": [{"role": "user", "content": "识别这张图"}],
+            "files": [{"id": "file-1", "data_url": "data:image/png;base64,abc"}],
+        }
+    )
+
+    payload = OpenAiCompatibleClient(Settings())._payload(request, stream=False)
+
+    content = payload["messages"][-1]["content"]
+    assert content == [
+        {"type": "text", "text": "识别这张图"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}},
+    ]
+    assert "files" not in payload
+
+
+def test_openai_compatible_client_adds_image_files_to_responses_input() -> None:
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services.openai_compatible_client import OpenAiCompatibleClient
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "gpt-4o-mini",
+            "endpoint": "responses",
+            "base_url": "https://vendor.example.com/v1",
+            "api_key": "sk-test",
+            "messages": [{"role": "user", "content": "识别这张图"}],
+            "files": [{"id": "file-1", "data_url": "data:image/png;base64,abc"}],
+        }
+    )
+
+    payload = OpenAiCompatibleClient(Settings())._payload(request, stream=False)
+
+    assert payload["input"][-1]["content"] == [
+        {"type": "input_text", "text": "识别这张图"},
+        {"type": "input_image", "image_url": "data:image/png;base64,abc"},
+    ]
+
+
+def test_mcp_image_start_event_redacts_inline_images() -> None:
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    event = LangChainMcpAgent(get_settings())._mcp_image_start_event(
+        "remote_mcp_edit_image",
+        {
+            "prompt": "动漫风",
+            "images": [{"data": "a" * 2048, "filename": "input.png", "mime_type": "image/png"}],
+        },
+    )
+
+    assert event["arguments"]["images"] == [
+        {
+            "type": "inline_image",
+            "filename": "input.png",
+            "mime_type": "image/png",
+        }
+    ]
+    assert "a" * 128 not in json.dumps(event)
 
 
 def test_langchain_mcp_agent_calls_mcp_tool(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
@@ -865,7 +991,81 @@ def test_langchain_mcp_agent_stream_emits_mcp_image_events(monkeypatch: pytest.M
     assert '"type": "mcp_tool_start"' in body
     assert '"type": "mcp_tool_result"' in body
     assert '"category": "image"' in body
+    assert '"status": "pending"' in body
+    assert '"poll_count": 0' in body
     assert "task-image-1" in body
+
+
+def test_langchain_mcp_agent_stream_stops_after_plain_response(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from langchain_core.messages import AIMessageChunk
+
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services import mcp_agent
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    config_path = tmp_path / "mcp_config.json"
+    config_path.write_text('{"mcpServers":{"test":{}}}', encoding="utf-8")
+
+    class FakeManager:
+        def __init__(self, path):
+            self.path = path
+            self.tools = []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    class FakeBoundModel:
+        def __init__(self):
+            self.calls = 0
+
+        async def astream(self, messages):
+            self.calls += 1
+            yield AIMessageChunk(content="你好！有什么我可以帮你的吗？")
+
+    fake_model = FakeBoundModel()
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def bind_tools(self, tools):
+            return fake_model
+
+    monkeypatch.setattr(mcp_agent, "McpConnectionManager", FakeManager)
+    monkeypatch.setattr(mcp_agent, "ChatOpenAI", FakeChatOpenAI)
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "gpt-test",
+            "base_url": "https://example.com",
+            "api_key": "sk-test",
+            "messages": [{"role": "user", "content": "你好"}],
+            "stream": True,
+        }
+    )
+
+    async def read_stream() -> str:
+        chunks = []
+        async for chunk in LangChainMcpAgent(
+            Settings(
+                engine="langchain",
+                mcp_agent_enabled=True,
+                mcp_config_path=str(config_path),
+                max_tool_rounds=8,
+            )
+        ).stream_chat_completion(request):
+            chunks.append(chunk)
+        return "".join(chunks)
+
+    body = asyncio.run(read_stream())
+
+    assert fake_model.calls == 1
+    assert body.count("你好！有什么我可以帮你的吗？") == 1
+    assert "data: [DONE]" in body
 
 
 def test_mcp_content_prefers_structured_content() -> None:
@@ -880,6 +1080,71 @@ def test_mcp_content_prefers_structured_content() -> None:
 
     assert content.count('"items"') == 1
     assert "https://example.com/a.png" in content
+
+
+def test_mcp_image_result_without_image_reference_stays_pending() -> None:
+    from app.core.config import Settings
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    event = LangChainMcpAgent(Settings())._mcp_image_result_event(
+        "remote_mcp_edit_image",
+        '{"job":{"uuid":"edit-123"},"message":"submitted"}',
+        0,
+    )
+
+    assert event["status"] == "pending"
+    assert event["completed"] is False
+    assert event["poll_count"] == 0
+
+
+def test_mcp_image_result_marks_tool_error_as_failed() -> None:
+    from app.core.config import Settings
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    event = LangChainMcpAgent(Settings())._mcp_image_result_event(
+        "remote_mcp_edit_image",
+        'MCP tool returned an error:\n{"error": "image asset url is not allowed"}',
+        0,
+    )
+
+    assert event["status"] == "error"
+    assert event["completed"] is False
+    assert event["failed"] is True
+    assert event["clear_card"] is True
+    assert event["error_message"] == "image asset url is not allowed"
+    assert event["message"] == "image asset url is not allowed"
+
+
+def test_completed_image_task_message_omits_thumbnail_urls() -> None:
+    from app.core.config import Settings
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    state_payload = """
+    {
+      "items": [
+        {
+          "id": "mcp-generate-1",
+          "status": "success",
+          "data": [
+            {
+              "url": "http://43.131.240.216:1456/images/2026/05/30/original.png",
+              "thumbnail_url": "http://43.131.240.216:1456/image-thumbnails/2026/05/30/thumb.png"
+            }
+          ]
+        }
+      ]
+    }
+    """
+
+    agent = LangChainMcpAgent(Settings())
+    states = []
+    agent._remember_tool_result_state(states, "remote_mcp_get_image_tasks", state_payload)
+
+    message = agent._completed_async_task_message(states)
+
+    assert "http://43.131.240.216:1456/images/2026/05/30/original.png" in message
+    assert "image-thumbnails" not in message
+    assert "thumb.png" not in message
 
 
 def test_mcp_connection_close_taskgroup_error_is_suppressed(tmp_path) -> None:
@@ -962,6 +1227,87 @@ def test_openai_compatible_client_uses_request_upstream_without_leaking_transpor
     assert "base_url" not in payload
     assert "api_key" not in payload
     assert "upstream_id" not in payload
+
+
+def test_openai_compatible_client_strips_java_internal_metadata() -> None:
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services.openai_compatible_client import OpenAiCompatibleClient
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "real-model",
+            "base_url": "https://vendor.example.com/v1",
+            "api_key": "sk-vendor",
+            "messages": [{"role": "user", "content": "把图片转成动漫风"}],
+            "files": [{"id": "file-1", "data_url": "data:image/png;base64," + ("a" * 2048)}],
+            "user_message": {"id": "message-1", "content": "把图片转成动漫风"},
+            "model_item": {"id": "real-model"},
+            "background_tasks": {"title_generation": True},
+        }
+    )
+
+    payload = OpenAiCompatibleClient(Settings())._payload(request, stream=True)
+
+    assert payload["messages"] == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "把图片转成动漫风"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64," + ("a" * 2048)}},
+            ],
+        }
+    ]
+    assert "files" not in payload
+    assert "user_message" not in payload
+    assert "model_item" not in payload
+    assert "background_tasks" not in payload
+    assert "data:image/png;base64" in json.dumps(payload)
+
+
+def test_langchain_chat_client_strips_message_extra_fields() -> None:
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services.langchain_chat_client import LangChainChatClient
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "real-model",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": "你好",
+                    "files": [{"id": "file-1", "data_url": "data:image/png;base64,abc"}],
+                    "timestamp": 123,
+                }
+            ],
+        }
+    )
+
+    messages = LangChainChatClient(Settings())._messages(request)
+
+    assert messages == [{"role": "user", "content": "你好"}]
+
+
+def test_langchain_chat_client_adds_image_files_to_last_user_message() -> None:
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services.langchain_chat_client import LangChainChatClient
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "real-model",
+            "messages": [{"role": "user", "content": "识别图片"}],
+            "files": [{"id": "file-1", "data_url": "data:image/png;base64,abc"}],
+        }
+    )
+
+    messages = LangChainChatClient(Settings())._messages(request)
+
+    assert messages[-1]["content"] == [
+        {"type": "text", "text": "识别图片"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}},
+    ]
 
 
 def test_openai_compatible_client_uses_responses_endpoint() -> None:
@@ -1066,6 +1412,51 @@ def test_streaming_chat_requires_java_supplied_upstream() -> None:
 
     assert response.status_code == 200
     assert "request_upstream_base_url_missing" in body
+    assert "data: [DONE]" in body
+
+
+def test_openai_compatible_stream_uses_configured_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services import openai_compatible_client
+    from app.services.openai_compatible_client import OpenAiCompatibleClient
+
+    captured = {}
+
+    class FakeAsyncClient:
+        def __init__(self, timeout):
+            captured["timeout"] = timeout
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+        def stream(self, *args, **kwargs):
+            raise openai_compatible_client.httpx.ReadTimeout("read timed out")
+
+    monkeypatch.setattr(openai_compatible_client.httpx, "AsyncClient", FakeAsyncClient)
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "real-model",
+            "base_url": "https://vendor.example.com/v1",
+            "api_key": "sk-vendor",
+            "messages": [{"role": "user", "content": "hello"}],
+            "stream": True,
+        }
+    )
+
+    async def read_stream() -> str:
+        chunks = []
+        async for chunk in OpenAiCompatibleClient(Settings(request_timeout_seconds=3.5)).stream_chat_completion(request):
+            chunks.append(chunk)
+        return "".join(chunks)
+
+    body = asyncio.run(read_stream())
+
+    assert captured["timeout"] == 3.5
+    assert "model_gateway_timeout" in body
     assert "data: [DONE]" in body
 
 
@@ -1421,6 +1812,7 @@ def test_responses_mcp_agent_stream_emits_mcp_image_events(monkeypatch: pytest.M
     assert '"type": "mcp_tool_result"' in body
     assert '"category": "image"' in body
     assert '"status": "pending"' in body
+    assert '"poll_count": 0' in body
     assert "mcp-generate-test" in body
     assert "data: [DONE]" in body
 

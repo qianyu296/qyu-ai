@@ -113,12 +113,15 @@ export interface McpImageGenerationEvent {
   result?: Record<string, unknown>
   poll_count?: number
   pollCount?: number
+  taskPending?: boolean
   completed?: boolean
   failed?: boolean
   timed_out?: boolean
   timedOut?: boolean
   clear_card?: boolean
   clearCard?: boolean
+  archived_file?: ChatFile
+  archivedFile?: ChatFile
 }
 
 export interface SaveChatRequest {
@@ -251,10 +254,12 @@ export interface StreamDelta {
   arguments?: Record<string, unknown>
   result?: Record<string, unknown>
   poll_count?: number
+  taskPending?: boolean
   completed?: boolean
   failed?: boolean
   timed_out?: boolean
   clear_card?: boolean
+  archived_file?: ChatFile
   context_status?: ChatContextStatus
   context_compression?: ChatCompressionEvent
   knowledge_context?: KnowledgeContextEvent

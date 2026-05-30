@@ -1,5 +1,5 @@
 import { fileApi } from '@/api/files'
-import { chatApi } from '@/api/chats'
+import { chatApi, normalizeChatTitle } from '@/api/chats'
 import { getFileContentUrl } from '@/api/client'
 import { modelApi } from '@/api/models'
 import type { ApiError, Chat, ChatCompletionRequest, ChatCompressionEvent, ChatContextStatus, ChatFile, ChatHistory, ChatListItem, FileRecord, FlatMessage, MessageNode, Model, StreamDelta } from '@/types'
@@ -106,6 +106,33 @@ function normalizeFlatMessages(messages: FlatMessage[] | undefined) {
     done: message.done ?? true,
     depth: message.depth ?? index,
   }))
+}
+
+function normalizeChatFile(file: unknown): ChatFile | null {
+  if (!file || typeof file !== 'object') {
+    return null
+  }
+  const record = file as Record<string, unknown>
+  const id = typeof record.id === 'string' ? record.id : ''
+  if (!id) {
+    return null
+  }
+  return {
+    id,
+    filename: typeof record.filename === 'string' ? record.filename : id,
+    content_type: typeof record.content_type === 'string' ? record.content_type : 'image/png',
+    size: typeof record.size === 'number' ? record.size : 0,
+    url: typeof record.url === 'string' ? record.url : undefined,
+    status: typeof record.status === 'string' ? record.status : undefined,
+  }
+}
+
+function appendUniqueChatFile(files: ChatFile[] | undefined, file: ChatFile) {
+  const next = [...(files ?? [])]
+  if (!next.some((item) => item.id === file.id)) {
+    next.push(file)
+  }
+  return next
 }
 
 function buildHistoryFromFlatMessages(messages: FlatMessage[]) {
@@ -262,7 +289,7 @@ function toChatListItem(chat: Chat): ChatListItem {
 
   return {
     id: chat.id,
-    title: chat.title || 'Untitled Chat',
+    title: normalizeChatTitle(chat.title),
     user_id: '',
     models: [...chat.models],
     updated_at: chat.updated_at ?? chat.timestamp ?? now,
@@ -294,6 +321,83 @@ function toChatFile(file: FileRecord): ChatFile {
 
 function isMcpImageEvent(delta: StreamDelta) {
   return (delta.type === 'mcp_tool_start' || delta.type === 'mcp_tool_result') && delta.category === 'image'
+}
+
+function hasImageReference(value: unknown): boolean {
+  if (typeof value === 'string') {
+    return value.startsWith('http://') || value.startsWith('https://') || value.startsWith('data:image/')
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => hasImageReference(item))
+  }
+  if (value && typeof value === 'object') {
+    return Object.values(value as Record<string, unknown>).some((item) => hasImageReference(item))
+  }
+  return false
+}
+
+function hasTerminalImageStatus(value: unknown): boolean {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return false
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => hasTerminalImageStatus(item))
+  }
+
+  const record = value as Record<string, unknown>
+  const status = typeof record.status === 'string' ? record.status.trim().toLowerCase() : ''
+  if (['failed', 'failure', 'error', 'errored', 'cancelled', 'canceled', 'rejected'].includes(status)) {
+    return false
+  }
+  if (['completed', 'complete', 'done', 'finished', 'success', 'succeeded', 'generated'].includes(status)) {
+    return true
+  }
+  return Object.values(record).some((item) => hasTerminalImageStatus(item))
+}
+
+function hasPendingImageTask(value: unknown): boolean {
+  if (value === null || value === undefined) {
+    return false
+  }
+  if (typeof value === 'string') {
+    return false
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => hasPendingImageTask(item))
+  }
+  if (typeof value !== 'object') {
+    return false
+  }
+
+  const record = value as Record<string, unknown>
+  const hasTaskId = ['id', 'task_id', 'taskId', 'job_id', 'jobId', 'request_id', 'requestId'].some((key) => (
+    typeof record[key] === 'string' || typeof record[key] === 'number'
+  ))
+  const hasImageUrl = hasImageReference(record)
+  if (hasTaskId && !hasImageUrl) {
+    const status = typeof record.status === 'string' ? record.status.trim().toLowerCase() : ''
+    return !['completed', 'complete', 'done', 'finished', 'success', 'succeeded', 'generated', 'failed', 'failure', 'error', 'errored', 'cancelled', 'canceled', 'rejected'].includes(status)
+  }
+  return Object.values(record).some((item) => hasPendingImageTask(item))
+}
+
+function normalizeMcpImageStatus(delta: StreamDelta): McpImageGenerationEvent['status'] {
+  if (delta.type === 'mcp_tool_start') {
+    return 'generating'
+  }
+  if (delta.failed || delta.status === 'error') {
+    return 'error'
+  }
+  if (delta.status === 'unavailable') {
+    return 'unavailable'
+  }
+  if (delta.status === 'pending' || hasPendingImageTask(delta.result)) {
+    return 'pending'
+  }
+  if (hasImageReference(delta.result) || delta.completed === true || hasTerminalImageStatus(delta.result)) {
+    return 'done'
+  }
+  return 'pending'
 }
 
 export function useChat() {
@@ -494,7 +598,7 @@ export function useChat() {
         models: [...(chat.models ?? [])],
         params: { ...(chat.params ?? {}) },
         system: chat.system ?? '',
-        title: chat.title || 'Untitled Chat',
+        title: normalizeChatTitle(chat.title),
         timestamp: chat.timestamp ?? chat.updated_at ?? Date.now(),
       }
 
@@ -607,6 +711,28 @@ export function useChat() {
     }
 
     return payload
+  }
+
+  function collectGeneratedImageFilesBefore(leafId: string) {
+    const chat = chatStore.currentChat
+    if (!chat) {
+      return []
+    }
+
+    const files: ChatFile[] = []
+    const branchIds = getBranchIdsFromLeaf(chat.history, leafId)
+    for (const messageId of branchIds) {
+      const message = chat.history.messages[messageId]
+      if (!message?.files?.length) {
+        continue
+      }
+      for (const file of message.files) {
+        if (file.content_type?.toLowerCase().startsWith('image/') && !files.some((item) => item.id === file.id)) {
+          files.push({ ...file })
+        }
+      }
+    }
+    return files
   }
 
   function createAssistantMessage(parentId: string) {
@@ -726,15 +852,16 @@ export function useChat() {
           })),
       })
 
-      if (response.title && response.title !== chat.title) {
-        chat.title = response.title
+      const responseTitle = normalizeChatTitle(response.title, '')
+      if (responseTitle && responseTitle !== chat.title) {
+        chat.title = responseTitle
       }
       if (typeof response.updatedAt === 'number') {
         chat.updated_at = response.updatedAt * 1000
       }
 
       chatStore.updateChatInList(chat.id, {
-        title: chat.title,
+        title: normalizeChatTitle(chat.title),
         updated_at: chat.updated_at ?? Date.now(),
         models: [...chat.models],
       })
@@ -806,7 +933,7 @@ export function useChat() {
     const payload = {
       chat: {
         id: chat.id,
-        title: chat.title,
+        title: normalizeChatTitle(chat.title),
         models: [...chat.models],
         system: chat.system,
         params: { ...chat.params },
@@ -840,7 +967,7 @@ export function useChat() {
     } catch {
       chatStore.updateChatInList(chat.id, {
         updated_at: timestamp,
-        title: chat.title,
+        title: normalizeChatTitle(chat.title),
         models: [...chat.models],
       })
     }
@@ -882,6 +1009,10 @@ export function useChat() {
     if (!userMessage || !assistantMessage) {
       return
     }
+    const requestFiles = [
+      ...(userMessage.files ?? []),
+      ...collectGeneratedImageFilesBefore(userMessageId),
+    ].filter((file, index, files) => files.findIndex((item) => item.id === file.id) === index)
 
     const request: ChatCompletionRequest = {
       stream: true,
@@ -897,7 +1028,7 @@ export function useChat() {
         parentId: userMessage.parentId,
         childrenIds: [...userMessage.childrenIds],
       },
-      files: [...(userMessage.files ?? [])],
+      files: requestFiles,
       background_tasks: {
         title_generation: true,
         tags_generation: true,
@@ -937,10 +1068,15 @@ export function useChat() {
               return
             }
 
+            const archivedFile = normalizeChatFile(delta.archived_file)
+            if (archivedFile) {
+              assistantMessage.files = appendUniqueChatFile(assistantMessage.files, archivedFile)
+            }
+
             assistantMessage.info = {
               ...previousInfo,
               mcp_image_generation: {
-                status: delta.type === 'mcp_tool_start' ? 'generating' : delta.status ?? 'done',
+                status: normalizeMcpImageStatus(delta),
                 message: delta.error_message ?? delta.message,
                 serverId: delta.server_id,
                 serverName: delta.server_name,
@@ -948,10 +1084,12 @@ export function useChat() {
                 pollingToolName: delta.polling_tool_name,
                 arguments: delta.arguments,
                 result: delta.result,
-                pollCount: delta.poll_count,
+                pollCount: delta.poll_count && delta.poll_count > 0 ? delta.poll_count : undefined,
+                taskPending: delta.type === 'mcp_tool_result' && hasPendingImageTask(delta.result),
                 completed: delta.completed,
                 failed: delta.failed,
                 timedOut: delta.timed_out,
+                archivedFile: archivedFile ?? (previousInfo.mcp_image_generation as { archivedFile?: ChatFile } | undefined)?.archivedFile,
               },
             }
             syncStreamMessageToCurrentChat(streamChatId, assistantMessage)
@@ -1102,13 +1240,13 @@ export function useChat() {
       chat.models = [selectedModel.value.id]
     }
 
-    if (!chat.title || chat.title === 'New Chat' || chat.title === 'Untitled Chat') {
+    if (!normalizeChatTitle(chat.title, '') || chat.title === 'New Chat' || chat.title === 'Untitled Chat') {
       chat.title = finalMessageContent.slice(0, 48)
     }
 
     refreshVisibleMessages()
     chatStore.updateChatInList(chat.id, {
-      title: chat.title,
+      title: normalizeChatTitle(chat.title),
       models: [...chat.models],
       updated_at: Date.now(),
     })

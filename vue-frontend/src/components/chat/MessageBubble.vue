@@ -106,7 +106,7 @@ const isMcpImageGenerating = computed(() => {
   return mcpImageGeneration.value?.status === 'generating'
 })
 const isMcpImagePending = computed(() => {
-  return mcpImageGeneration.value?.status === 'pending'
+  return mcpImageGeneration.value?.status === 'pending' || mcpImageGeneration.value?.taskPending === true
 })
 const showThinkingIndicator = computed(() => {
   return props.message.role === 'assistant'

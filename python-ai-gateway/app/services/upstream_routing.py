@@ -14,6 +14,23 @@ TRANSPORT_PARAM_KEYS = {
     "api_key",
     "baseModelId",
     "base_model_id",
+    "background_tasks",
+    "chat_id",
+    "features",
+    "files",
+    "filter_ids",
+    "folder_id",
+    "id",
+    "message_ids",
+    "model_item",
+    "parent_id",
+    "session_id",
+    "skill_ids",
+    "terminal_id",
+    "tool_ids",
+    "tool_servers",
+    "user_message",
+    "variables",
 }
 
 RESPONSES_ENDPOINT = "/responses"

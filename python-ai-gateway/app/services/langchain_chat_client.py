@@ -118,7 +118,11 @@ class LangChainChatClient:
         return kwargs
 
     def _messages(self, request: ChatCompletionRequest) -> list[dict[str, Any]]:
-        return [message.model_dump(exclude_none=True) for message in request.messages]
+        messages: list[dict[str, Any]] = []
+        for message in request.messages:
+            payload = message.model_dump(exclude_none=True)
+            messages.append({key: payload[key] for key in ("role", "content", "name", "tool_call_id", "tool_calls") if key in payload})
+        return self.local_client._messages_with_images(request, messages)
 
     def _chat_completion_response(self, request: ChatCompletionRequest, message: Any) -> dict[str, Any]:
         tool_calls = self._message_tool_calls(message)

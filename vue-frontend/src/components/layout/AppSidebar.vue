@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ApiError, ChatListItem, SaveChatRequest } from '@/types'
 import { authApi } from '@/api/auth'
-import { chatApi } from '@/api/chats'
+import { chatApi, normalizeChatTitle } from '@/api/chats'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import { isSidebarModulePath, useRedirectNavigation } from '@/composables/useRedirectNavigation'
 import { useAuthStore } from '@/stores/auth'
@@ -133,7 +133,7 @@ async function createNewChat() {
     const created = await chatApi.create(payload)
     const listItem: ChatListItem = {
       id: created.id,
-      title: created.title,
+      title: normalizeChatTitle(created.title),
       user_id: authStore.user?.id ?? '',
       models: [],
       updated_at: created.updated_at,

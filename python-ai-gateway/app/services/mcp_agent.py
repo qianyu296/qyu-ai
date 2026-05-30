@@ -37,6 +37,8 @@ DEFAULT_MCP_AGENT_PROMPT = (
     "当用户请求生成/编辑图片、访问外部资源、执行文件/终端/网络/计算等操作时，"
     "必须调用匹配的 MCP 工具，不要只给出提示词或操作步骤。"
     "对于异步图像任务，提交任务后必须使用任务查询工具获取结果；如果已返回图片 URL，就直接基于 URL 回答。"
+    "编辑图片时不要把历史消息里的图片 URL 作为 image_url/image_urls 传给工具；"
+    "只有当前请求附件里包含已内联图片数据时才执行编辑。"
     "如果轮询后仍未完成，就把任务 id 和当前状态返回给用户。"
     "工具结果返回后，基于结果继续回答用户。回答使用中文，保持简洁和准确。"
 )
@@ -158,20 +160,24 @@ def _tool_result_state(tool_name: str, text: str) -> ToolResultState | None:
         if text_value and text_value not in target:
             target.append(text_value)
 
-    def visit(value: Any) -> None:
+    def visit(value: Any, key_hint: str | None = None) -> None:
         if isinstance(value, dict):
             for key, item in value.items():
                 if key in task_id_keys and isinstance(item, (str, int)):
                     append_unique(task_ids, item)
                 elif key == "status" and isinstance(item, str):
                     append_unique(statuses, item)
-                visit(item)
+                visit(item, key)
             return
         if isinstance(value, list):
             for item in value:
-                visit(item)
+                visit(item, key_hint)
             return
-        if isinstance(value, str) and (value.startswith("http://") or value.startswith("https://")):
+        if (
+            isinstance(value, str)
+            and _is_primary_image_url_key(key_hint)
+            and (value.startswith("http://") or value.startswith("https://"))
+        ):
             append_unique(urls, value)
 
     visit(payload)
@@ -179,19 +185,6 @@ def _tool_result_state(tool_name: str, text: str) -> ToolResultState | None:
         return None
     return ToolResultState(tool_name=tool_name, task_ids=task_ids, statuses=statuses, urls=urls)
 
-
-ASYNC_TASK_PENDING_STATUSES = {
-    "created",
-    "queued",
-    "pending",
-    "submitted",
-    "running",
-    "processing",
-    "in_progress",
-    "in-progress",
-    "not_started",
-    "starting",
-}
 
 ASYNC_TASK_COMPLETED_STATUSES = {
     "completed",
@@ -201,6 +194,16 @@ ASYNC_TASK_COMPLETED_STATUSES = {
     "success",
     "succeeded",
     "generated",
+}
+
+ASYNC_TASK_FAILED_STATUSES = {
+    "failed",
+    "failure",
+    "error",
+    "errored",
+    "cancelled",
+    "canceled",
+    "rejected",
 }
 
 
@@ -220,6 +223,72 @@ def _json_result(text: Any) -> dict[str, Any] | None:
     except (TypeError, json.JSONDecodeError):
         return None
     return payload if isinstance(payload, dict) else {"items": payload}
+
+
+def _is_primary_image_url_key(key: str | None) -> bool:
+    if key is None:
+        return True
+    normalized = key.strip().lower()
+    if "thumbnail" in normalized or normalized in {"thumb", "thumbnail_url", "thumbnailurl"}:
+        return False
+    return True
+
+
+def _payload_error_message(payload: Any) -> str | None:
+    if not isinstance(payload, dict):
+        return None
+    error = payload.get("error")
+    if isinstance(error, str) and error.strip():
+        return error.strip()
+    if error is not None:
+        return json.dumps(error, ensure_ascii=False)
+    if payload.get("isError") is True or payload.get("is_error") is True:
+        message = payload.get("message")
+        if isinstance(message, str) and message.strip():
+            return message.strip()
+        return "MCP tool returned an error"
+    return None
+
+
+def _mcp_tool_error_message(result_text: str, parsed_result: dict[str, Any]) -> str | None:
+    message = _payload_error_message(parsed_result)
+    if message:
+        return message
+
+    text = result_text.strip()
+    marker = "MCP tool returned an error:"
+    if not text.startswith(marker):
+        return None
+    detail = text[len(marker) :].strip()
+    if not detail:
+        return "MCP tool returned an error"
+    parsed_detail = _json_result(detail)
+    message = _payload_error_message(parsed_detail) if parsed_detail is not None else None
+    return message or detail
+
+
+def _has_image_reference(value: Any) -> bool:
+    if isinstance(value, dict):
+        return any(_has_image_reference(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_has_image_reference(item) for item in value)
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    return text.startswith("http://") or text.startswith("https://") or text.startswith("data:image/")
+
+
+def _looks_like_edit_image_tool(tool: Any, tool_name: str) -> bool:
+    text = " ".join(
+        str(value or "")
+        for value in (
+            tool_name,
+            getattr(tool, "name", ""),
+            getattr(tool, "mcp_name", ""),
+            getattr(tool, "description", ""),
+        )
+    ).lower()
+    return "edit" in text or "编辑" in text or "图生图" in text
 
 
 def _is_image_tool(tool: Any, tool_name: str) -> bool:
@@ -441,10 +510,11 @@ class LangChainMcpAgent:
                         name = str(tool_call.get("name", ""))
                         tool = tools.get(name)
                         logger.info("LangChain MCP Agent tool call: name=%s args=%s", name, _summarize_tool_arguments(tool_call.get("args", {}) or {}))
+                        arguments = self._tool_arguments(request, tool, name, tool_call.get("args", {}) or {})
                         if tool is None:
                             result = f"工具 {name} 不存在"
                         else:
-                            result = await tool.ainvoke(tool_call.get("args", {}) or {})
+                            result = await tool.ainvoke(arguments)
                         self._remember_tool_result_state(tool_states, name, result)
                         messages.append(
                             ToolMessage(
@@ -557,9 +627,9 @@ class LangChainMcpAgent:
                             continue
                         for event in buffered_content_events:
                             yield event
-                            yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
-                            yield "data: [DONE]\n\n"
-                            return
+                        yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
+                        yield "data: [DONE]\n\n"
+                        return
 
                     if self._has_completed_async_task(tool_states):
                         yield self._chunk_sse(completion_id, created, request.model, {"content": self._completed_async_task_message(tool_states)}, None)
@@ -570,9 +640,10 @@ class LangChainMcpAgent:
                     for tool_call in tool_calls:
                         name = str(tool_call.get("name", ""))
                         tool = tools.get(name)
-                        logger.info("LangChain MCP Agent stream tool call: name=%s args=%s", name, _summarize_tool_arguments(tool_call.get("args", {}) or {}))
-                        arguments = tool_call.get("args", {}) or {}
+                        arguments = self._tool_arguments(request, tool, name, tool_call.get("args", {}) or {})
+                        logger.info("LangChain MCP Agent stream tool call: name=%s args=%s", name, _summarize_tool_arguments(arguments))
                         image_tool = _is_image_tool(tool, name)
+                        polling_image_task = image_tool and self._has_pending_async_task(tool_states)
                         if image_tool:
                             yield self._event_sse(self._mcp_image_start_event(name, arguments))
                         if tool is None:
@@ -580,7 +651,8 @@ class LangChainMcpAgent:
                         else:
                             result = await tool.ainvoke(arguments)
                         if image_tool:
-                            image_poll_count += 1
+                            if polling_image_task:
+                                image_poll_count += 1
                             yield self._event_sse(self._mcp_image_result_event(name, result, image_poll_count))
                         self._remember_tool_result_state(tool_states, name, result)
                         messages.append(
@@ -653,11 +725,12 @@ class LangChainMcpAgent:
                     for tool_call in tool_calls:
                         name = str(tool_call.get("name") or "")
                         tool = tools.get(name)
-                        logger.info("Responses MCP Agent tool call: name=%s args=%s", name, _summarize_tool_arguments(tool_call.get("arguments", {}) or {}))
+                        arguments = self._tool_arguments(request, tool, name, tool_call.get("arguments", {}) or {})
+                        logger.info("Responses MCP Agent tool call: name=%s args=%s", name, _summarize_tool_arguments(arguments))
                         if tool is None:
                             result = f"工具 {name} 不存在"
                         else:
-                            result = await tool.ainvoke(tool_call.get("arguments", {}) or {})
+                            result = await tool.ainvoke(arguments)
                         self._remember_tool_result_state(tool_states, name, result)
                         input_items.append(
                             {
@@ -727,9 +800,10 @@ class LangChainMcpAgent:
                     for tool_call in tool_calls:
                         name = str(tool_call.get("name") or "")
                         tool = tools.get(name)
-                        arguments = tool_call.get("arguments", {}) or {}
+                        arguments = self._tool_arguments(request, tool, name, tool_call.get("arguments", {}) or {})
                         logger.info("Responses MCP Agent stream tool call: name=%s args=%s", name, _summarize_tool_arguments(arguments))
                         image_tool = _is_image_tool(tool, name)
+                        polling_image_task = image_tool and self._has_pending_async_task(tool_states)
                         if image_tool:
                             yield self._event_sse(self._mcp_image_start_event(name, arguments))
                         if tool is None:
@@ -737,7 +811,8 @@ class LangChainMcpAgent:
                         else:
                             result = await tool.ainvoke(arguments)
                         if image_tool:
-                            image_poll_count += 1
+                            if polling_image_task:
+                                image_poll_count += 1
                             yield self._event_sse(self._mcp_image_result_event(name, result, image_poll_count))
                         self._remember_tool_result_state(tool_states, name, result)
                         input_items.append(
@@ -822,7 +897,8 @@ class LangChainMcpAgent:
             {"role": "system", "content": DEFAULT_MCP_AGENT_PROMPT},
             {"role": "system", "content": self._tool_context(tools)},
         ]
-        for message in request.messages:
+        last_user_index = self._last_user_message_index(request)
+        for index, message in enumerate(request.messages):
             role = message.role
             content = message.content
             if role == "tool":
@@ -830,8 +906,28 @@ class LangChainMcpAgent:
                 if call_id:
                     messages.append({"type": "function_call_output", "call_id": call_id, "output": str(content or "")})
                 continue
-            messages.append({"role": role if role in {"system", "user", "assistant"} else "user", "content": content or ""})
+            normalized_role = role if role in {"system", "user", "assistant"} else "user"
+            if index == last_user_index and normalized_role == "user":
+                messages.append({"role": normalized_role, "content": self._responses_content_with_images(request, content)})
+            else:
+                messages.append({"role": normalized_role, "content": content or ""})
         return messages
+
+    def _responses_content_with_images(self, request: ChatCompletionRequest, content: Any) -> Any:
+        images = []
+        for part in self._image_content_parts(request):
+            image_url = part.get("image_url")
+            url = image_url.get("url") if isinstance(image_url, dict) else image_url
+            if url:
+                images.append({"type": "input_image", "image_url": url})
+        if not images:
+            return content or ""
+        parts: list[dict[str, Any]] = []
+        text = str(content or "")
+        if text:
+            parts.append({"type": "input_text", "text": text})
+        parts.extend(images)
+        return parts
 
     def _responses_function_call_items(self, response: dict[str, Any]) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
@@ -967,7 +1063,7 @@ class LangChainMcpAgent:
             "status": "generating",
             "message": "正在调用 MCP 图像工具生成图片",
             "tool_name": tool_name,
-            "arguments": arguments,
+            "arguments": self._public_tool_arguments(arguments),
         }
 
     def _mcp_image_result_event(
@@ -980,23 +1076,51 @@ class LangChainMcpAgent:
         result_text = str(result)
         parsed_result = _json_result(result_text) or {"text": result_text}
         state = _tool_result_state(tool_name, result_text)
-        pending = bool(state and self._has_pending_async_task([state]))
-        failed = bool(error_message)
-        completed = not failed and not pending
+        has_image_result = bool(state and state.urls) or _has_image_reference(parsed_result)
+        tool_error_message = _mcp_tool_error_message(result_text, parsed_result)
+        failure_message = error_message or tool_error_message
+        failed = bool(failure_message) or bool(state and self._has_failed_async_task([state]))
+        completed = has_image_result and not failed
+        pending = not failed and not completed
         return {
             "type": "mcp_tool_result",
             "category": "image",
             "status": "error" if failed else ("pending" if pending else "done"),
-            "message": error_message or ("图片任务仍在生成中" if pending else "图片生成结果已返回"),
+            "message": failure_message or ("图片任务仍在生成中" if pending else "图片生成结果已返回"),
             "tool_name": tool_name,
             "result": parsed_result,
             "poll_count": poll_count,
             "completed": completed,
             "failed": failed,
             "timed_out": False,
-            "error_message": error_message,
+            "error_message": failure_message if failed else None,
             "clear_card": failed,
         }
+
+    def _public_tool_arguments(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        public: dict[str, Any] = {}
+        for key, value in (arguments or {}).items():
+            if key in {"images", "image", "input_image", "input_images"}:
+                if isinstance(value, list):
+                    public[key] = [self._public_image_argument(item) for item in value]
+                else:
+                    public[key] = self._public_image_argument(value)
+            else:
+                public[key] = value
+        return public
+
+    def _public_image_argument(self, value: Any) -> Any:
+        if isinstance(value, dict):
+            filename = value.get("filename") or value.get("name")
+            mime_type = value.get("mime_type") or value.get("content_type") or value.get("contentType")
+            return {
+                "type": "inline_image",
+                "filename": filename,
+                "mime_type": mime_type,
+            }
+        if isinstance(value, str) and (value.startswith("data:image/") or len(value) > 256):
+            return {"type": "inline_image"}
+        return value
 
     def _tool_round_limit(self, states: list[ToolResultState]) -> int:
         if self._has_pending_async_task(states):
@@ -1015,7 +1139,19 @@ class LangChainMcpAgent:
             if not state.statuses:
                 return True
             normalized_statuses = {status.strip().lower() for status in state.statuses}
-            if normalized_statuses & ASYNC_TASK_PENDING_STATUSES:
+            if normalized_statuses & ASYNC_TASK_COMPLETED_STATUSES:
+                return False
+            if normalized_statuses & ASYNC_TASK_FAILED_STATUSES:
+                return False
+            return True
+        return False
+
+    def _has_failed_async_task(self, states: list[ToolResultState]) -> bool:
+        for state in reversed(states):
+            if not state.task_ids:
+                continue
+            normalized_statuses = {status.strip().lower() for status in state.statuses}
+            if normalized_statuses & ASYNC_TASK_FAILED_STATUSES:
                 return True
         return False
 
@@ -1104,6 +1240,113 @@ class LangChainMcpAgent:
                 lines.append(f"- {name}：{description}")
         return "\n".join(lines)
 
+    def _tool_arguments(self, request: ChatCompletionRequest, tool: McpAgentTool | None, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        normalized = dict(arguments or {})
+        if tool is None or not _looks_like_edit_image_tool(tool, tool_name):
+            return normalized
+        return self._attach_inline_attachment_images(request, normalized)
+
+    def _attach_inline_attachment_images(self, request: ChatCompletionRequest, arguments: dict[str, Any]) -> dict[str, Any]:
+        attachments = self._attachment_inline_images(request)
+        sanitized = dict(arguments)
+        sanitized.pop("image_urls", None)
+        sanitized.pop("image_url", None)
+        sanitized.pop("input_image_url", None)
+        sanitized.pop("input_image_urls", None)
+        if not attachments:
+            logger.info("MCP Agent removed URL image arguments for edit tool because no inline attachment images are available")
+            return sanitized
+
+        inline_images = list(sanitized.get("images") or []) if isinstance(sanitized.get("images"), list) else []
+        inline_images.extend(attachments)
+        sanitized["images"] = inline_images
+        logger.info("MCP Agent attached inline image files for edit tool: count=%s", len(attachments))
+        return sanitized
+
+    def _attachment_inline_images(self, request: ChatCompletionRequest) -> list[dict[str, str]]:
+        files = self._extra(request, "files")
+        if not isinstance(files, list) or not files:
+            return []
+
+        results: list[dict[str, str]] = []
+        for item in files:
+            if not isinstance(item, dict):
+                continue
+            image = self._inline_image_from_file(item)
+            if image is not None:
+                results.append(image)
+        return results
+
+    def _replace_attachment_image_urls_with_inline_images(self, request: ChatCompletionRequest, arguments: dict[str, Any]) -> dict[str, Any]:
+        attachments = self._attachment_images_by_url(request)
+        if not attachments:
+            return self._attach_inline_attachment_images(request, arguments)
+
+        image_urls = arguments.get("image_urls")
+        if isinstance(image_urls, str):
+            candidate_urls = [image_urls]
+        elif isinstance(image_urls, list):
+            candidate_urls = [url for url in image_urls if isinstance(url, str)]
+        else:
+            return self._attach_inline_attachment_images(request, arguments)
+
+        remaining_urls: list[Any] = []
+        inline_images = list(arguments.get("images") or []) if isinstance(arguments.get("images"), list) else []
+        replaced_urls: list[str] = []
+        for url in candidate_urls:
+            attachment = attachments.get(url)
+            if attachment is None:
+                remaining_urls.append(url)
+                continue
+            inline_images.append(attachment)
+            replaced_urls.append(url)
+
+        if not replaced_urls:
+            return arguments
+
+        rewritten = dict(arguments)
+        rewritten["images"] = inline_images
+        if remaining_urls:
+            rewritten["image_urls"] = remaining_urls
+        else:
+            rewritten.pop("image_urls", None)
+        logger.info("MCP Agent rewrote attachment image_urls to inline images: count=%s", len(replaced_urls))
+        return rewritten
+
+    def _attachment_images_by_url(self, request: ChatCompletionRequest) -> dict[str, dict[str, str]]:
+        files = self._extra(request, "files")
+        if not isinstance(files, list) or not files:
+            return {}
+
+        results: dict[str, dict[str, str]] = {}
+        for item in files:
+            if not isinstance(item, dict):
+                continue
+            image = self._inline_image_from_file(item)
+            if image is None:
+                continue
+            for key in ("url", "download_url", "downloadUrl"):
+                url = str(item.get(key) or "")
+                if url.startswith("http://") or url.startswith("https://"):
+                    results[url] = image
+        return results
+
+    def _inline_image_from_file(self, item: dict[str, Any]) -> dict[str, str] | None:
+        data_url = str(item.get("data_url") or item.get("dataUrl") or "")
+        if not data_url.startswith("data:image/") or "," not in data_url:
+            return None
+        header, base64_data = data_url.split(",", 1)
+        if not base64_data:
+            return None
+        mime_type = str(item.get("content_type") or item.get("contentType") or "")
+        if not mime_type and header.startswith("data:") and ";base64" in header:
+            mime_type = header[len("data:") : header.index(";base64")]
+        return {
+            "data": base64_data,
+            "filename": str(item.get("filename") or item.get("name") or item.get("id") or "image"),
+            "mime_type": mime_type or "image/png",
+        }
+
     def _messages(self, request: ChatCompletionRequest, tools: list[McpAgentTool]) -> list[BaseMessage]:
         messages: list[BaseMessage] = [
             SystemMessage(content=DEFAULT_MCP_AGENT_PROMPT),
@@ -1112,7 +1355,8 @@ class LangChainMcpAgent:
         file_context = self._file_context(request)
         if file_context:
             messages.append(SystemMessage(content=file_context))
-        for message in request.messages:
+        last_user_index = self._last_user_message_index(request)
+        for index, message in enumerate(request.messages):
             role = message.role
             content = message.content
             if role == "system":
@@ -1128,8 +1372,40 @@ class LangChainMcpAgent:
                     )
                 )
             else:
-                messages.append(HumanMessage(content=str(content or "")))
+                messages.append(HumanMessage(content=self._human_content_with_images(request, content, index == last_user_index)))
         return messages
+
+    def _last_user_message_index(self, request: ChatCompletionRequest) -> int:
+        for index in range(len(request.messages) - 1, -1, -1):
+            if request.messages[index].role == "user":
+                return index
+        return -1
+
+    def _human_content_with_images(self, request: ChatCompletionRequest, content: Any, include_images: bool) -> Any:
+        text = str(content or "")
+        if not include_images:
+            return text
+        images = self._image_content_parts(request)
+        if not images:
+            return text
+        parts: list[dict[str, Any]] = []
+        if text:
+            parts.append({"type": "text", "text": text})
+        parts.extend(images)
+        return parts
+
+    def _image_content_parts(self, request: ChatCompletionRequest) -> list[dict[str, Any]]:
+        files = self._extra(request, "files")
+        if not isinstance(files, list):
+            return []
+        parts: list[dict[str, Any]] = []
+        for item in files:
+            if not isinstance(item, dict):
+                continue
+            data_url = str(item.get("data_url") or item.get("dataUrl") or "")
+            if data_url.startswith("data:image/"):
+                parts.append({"type": "image_url", "image_url": {"url": data_url}})
+        return parts
 
     def _file_context(self, request: ChatCompletionRequest) -> str:
         files = self._extra(request, "files")
@@ -1138,20 +1414,17 @@ class LangChainMcpAgent:
 
         lines = [
             "Java 已随本次请求转发附件。需要图像编辑、图生图、OCR 或文件相关 MCP 能力时，"
-            "请优先把下列附件作为对应工具的 image/image_url/images/image_urls/input_image/input_images/base64 等参数。"
+            "请直接调用匹配的 MCP 工具；Python 网关会在调用图片编辑工具前自动附加图片 base64，"
+            "不要把附件 URL、data_url 或 base64 写入工具参数。"
         ]
         for index, item in enumerate(files, start=1):
             if not isinstance(item, dict):
                 continue
             filename = str(item.get("filename") or item.get("name") or item.get("id") or f"file-{index}")
             content_type = str(item.get("content_type") or item.get("contentType") or "")
-            data_url = str(item.get("data_url") or item.get("dataUrl") or "")
-            url = str(item.get("url") or item.get("download_url") or item.get("downloadUrl") or "")
-            ref = data_url or url
-            if ref:
-                lines.append(f"- {filename} ({content_type}): {ref}")
-            else:
-                lines.append(f"- {filename} ({content_type})")
+            has_inline_data = self._inline_image_from_file(item) is not None
+            suffix = "，已内联图片数据" if has_inline_data else ""
+            lines.append(f"- {filename} ({content_type}){suffix}")
         return "\n".join(lines) if len(lines) > 1 else ""
 
     def _chat_completion_response(self, request: ChatCompletionRequest, message: Any) -> dict[str, Any]:
