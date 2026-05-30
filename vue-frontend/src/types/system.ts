@@ -74,10 +74,10 @@ export interface AdminConfig {
   SMTP_FROM_NAME?: string
   SMTP_SSL?: boolean
   SMTP_STARTTLS?: boolean
-  MODEL_GATEWAY_CLIENT?: 'native' | 'python' | 'langchain4j' | 'hybrid'
+  MODEL_GATEWAY_CLIENT?: 'python'
   PYTHON_AI_GATEWAY_BASE_URL?: string
   PYTHON_AI_GATEWAY_API_KEY?: string
   PYTHON_AI_GATEWAY_CONNECT_TIMEOUT_MS?: number | string | null
   PYTHON_AI_GATEWAY_READ_TIMEOUT_MS?: number | string | null
-  PYTHON_AI_GATEWAY_FALLBACK_TO_NATIVE?: boolean
+  PYTHON_AI_GATEWAY_MCP_AGENT_ENABLED?: boolean
 }

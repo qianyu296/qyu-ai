@@ -1109,6 +1109,9 @@ class LangChainMcpAgent:
             SystemMessage(content=DEFAULT_MCP_AGENT_PROMPT),
             SystemMessage(content=self._tool_context(tools)),
         ]
+        file_context = self._file_context(request)
+        if file_context:
+            messages.append(SystemMessage(content=file_context))
         for message in request.messages:
             role = message.role
             content = message.content
@@ -1127,6 +1130,29 @@ class LangChainMcpAgent:
             else:
                 messages.append(HumanMessage(content=str(content or "")))
         return messages
+
+    def _file_context(self, request: ChatCompletionRequest) -> str:
+        files = self._extra(request, "files")
+        if not isinstance(files, list) or not files:
+            return ""
+
+        lines = [
+            "Java 已随本次请求转发附件。需要图像编辑、图生图、OCR 或文件相关 MCP 能力时，"
+            "请优先把下列附件作为对应工具的 image/image_url/images/image_urls/input_image/input_images/base64 等参数。"
+        ]
+        for index, item in enumerate(files, start=1):
+            if not isinstance(item, dict):
+                continue
+            filename = str(item.get("filename") or item.get("name") or item.get("id") or f"file-{index}")
+            content_type = str(item.get("content_type") or item.get("contentType") or "")
+            data_url = str(item.get("data_url") or item.get("dataUrl") or "")
+            url = str(item.get("url") or item.get("download_url") or item.get("downloadUrl") or "")
+            ref = data_url or url
+            if ref:
+                lines.append(f"- {filename} ({content_type}): {ref}")
+            else:
+                lines.append(f"- {filename} ({content_type})")
+        return "\n".join(lines) if len(lines) > 1 else ""
 
     def _chat_completion_response(self, request: ChatCompletionRequest, message: Any) -> dict[str, Any]:
         return self._plain_response(request, self._message_text(message), usage=self._usage(message))

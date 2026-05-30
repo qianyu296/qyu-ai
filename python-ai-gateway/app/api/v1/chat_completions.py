@@ -6,11 +6,9 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from app.core.config import get_settings
 from app.core.security import require_internal_token
 from app.schemas.chat import ChatCompletionRequest
-from app.services.agent_loop import FunctionCallingAgentLoop
 from app.services.client_factory import create_chat_client
 from app.services.errors import GatewayError
 from app.services.mcp_agent import LangChainMcpAgent
-from app.services.tool_call_service import ToolCallService
 
 router = APIRouter(dependencies=[Depends(require_internal_token)])
 logger = logging.getLogger(__name__)
@@ -41,9 +39,6 @@ async def create_chat_completion(request: ChatCompletionRequest):
                 client.stream_chat_completion(request),
                 media_type="text/event-stream",
             )
-        if settings.java_tool_execution_enabled and _has_tools(request):
-            loop = FunctionCallingAgentLoop(client, ToolCallService(settings), settings.max_tool_rounds)
-            return await loop.complete(request)
         return await client.complete_chat(request)
     except GatewayError as error:
         return JSONResponse(
@@ -63,7 +58,3 @@ async def mcp_agent_status():
     """Expose MCP Agent runtime state so Java/UI can verify the active process."""
     settings = get_settings()
     return await LangChainMcpAgent(settings).status()
-
-
-def _has_tools(request: ChatCompletionRequest) -> bool:
-    return bool(getattr(request, "tools", None))

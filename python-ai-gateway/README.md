@@ -25,10 +25,8 @@ cp .env.example .env
 
 - `AI_GATEWAY_ENGINE`：模型调用引擎，可选 `httpx` 或 `langchain`，默认 `httpx`
 - `AI_GATEWAY_INTERNAL_TOKEN`：Java 调用网关使用的内部服务 token；为空时本地调试不校验
-- `AI_GATEWAY_TOOL_LOOP_ENABLED`：是否允许 Python 通过 Java 内部接口执行普通 JSON function tools，默认 `false`
 - `AI_GATEWAY_MCP_AGENT_ENABLED`：是否启用 Python 内部 LangChain MCP Agent；启用后由 Python 直接连接 MCP、`bind_tools` 并执行工具循环，默认 `false`
 - `AI_GATEWAY_MCP_CONFIG_PATH`：MCP Agent 使用的 `mcp_config.json` 路径，格式兼容 `langchain_mcp_terminal_agent/mcp_config.json`
-- `AI_GATEWAY_JAVA_INTERNAL_BASE_URL` / `AI_GATEWAY_JAVA_INTERNAL_TOKEN`：Python 调用 Java 内部工具执行接口的地址和服务 token
 - `AI_GATEWAY_MAX_TOOL_ROUNDS`：Python 工具循环最大轮数，默认 `8`
 - `AI_GATEWAY_ASYNC_TASK_MAX_TOOL_ROUNDS`：检测到异步任务仍在运行时使用的最大工具轮数，默认 `50`
 - `AI_GATEWAY_ASYNC_TASK_POLL_INTERVAL_SECONDS`：异步任务继续查询前的等待间隔，默认 `5`
@@ -46,6 +44,8 @@ cp .env.example .env
 
 `POST /v1/chat/completions` 支持 `stream=false` 的 JSON 响应，也支持 `stream=true` 的 OpenAI chunk 风格 SSE，并以 `data: [DONE]` 结束。
 
-当 `AI_GATEWAY_ENGINE=langchain` 时，网关会用 LangChain `ChatOpenAI` 调用 Java 请求中传入的 OpenAI-compatible 上游，并把 LangChain 的普通文本输出和标准 function calling 输出转换回 OpenAI Chat Completions 格式。开启 `AI_GATEWAY_MCP_AGENT_ENABLED=true` 并配置 `AI_GATEWAY_MCP_CONFIG_PATH` 后，网关会复用终端 Agent 的稳定模式：Python 直接连接 MCP servers、把工具绑定给模型、执行 `AIMessage.tool_calls -> MCP call_tool -> ToolMessage` 循环，Java 只负责转发和会话管理。开启 `AI_GATEWAY_TOOL_LOOP_ENABLED=true` 且配置 Java 内部 token 后，Python 也可通过 Java 的内部工具执行接口完成普通 JSON function calling 循环。
+当 `AI_GATEWAY_ENGINE=langchain` 时，网关会用 LangChain `ChatOpenAI` 调用 Java 请求中传入的 OpenAI-compatible 上游，并把 LangChain 的普通文本输出和标准 function calling 输出转换回 OpenAI Chat Completions 格式。开启 `AI_GATEWAY_MCP_AGENT_ENABLED=true` 并配置 `AI_GATEWAY_MCP_CONFIG_PATH` 后，网关会复用终端 Agent 的稳定模式：Python 直接连接 MCP servers、把工具绑定给模型、执行 `AIMessage.tool_calls -> MCP call_tool -> ToolMessage` 循环，Java 只负责鉴权、上下文、附件内联、上游配置解析和 SSE 转发，不再参与模型/MCP 编排。
+
+Java 会把聊天请求中的 `files` 等业务元数据随请求转发给网关。MCP Agent 会把这些附件写入模型上下文；需要图像编辑、图生图或文件相关能力时，由 Python 侧模型工具循环选择并填充对应 MCP 工具参数。
 
 `GET /v1/mcp-agent/status` 用于确认当前运行中的 Python 进程是否启用了 MCP Agent、解析到了哪个 MCP 配置文件，以及实际加载了哪些工具。该接口同样受 `AI_GATEWAY_INTERNAL_TOKEN` 保护。

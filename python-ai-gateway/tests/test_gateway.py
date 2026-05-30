@@ -14,11 +14,8 @@ def isolated_gateway_env(monkeypatch: pytest.MonkeyPatch):
     for key in (
         "AI_GATEWAY_ENGINE",
         "AI_GATEWAY_INTERNAL_TOKEN",
-        "AI_GATEWAY_TOOL_LOOP_ENABLED",
         "AI_GATEWAY_MCP_AGENT_ENABLED",
         "AI_GATEWAY_MCP_CONFIG_PATH",
-        "AI_GATEWAY_JAVA_INTERNAL_BASE_URL",
-        "AI_GATEWAY_JAVA_INTERNAL_TOKEN",
         "AI_GATEWAY_MAX_TOOL_ROUNDS",
         "AI_GATEWAY_ASYNC_TASK_MAX_TOOL_ROUNDS",
         "AI_GATEWAY_ASYNC_TASK_POLL_INTERVAL_SECONDS",
@@ -64,6 +61,34 @@ def test_settings_load_async_task_polling_options(monkeypatch: pytest.MonkeyPatc
 
     assert settings.async_task_max_tool_rounds == 50
     assert settings.async_task_poll_interval_seconds == 5
+
+
+def test_langchain_mcp_agent_includes_java_forwarded_files_in_message_context() -> None:
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    agent = LangChainMcpAgent(get_settings())
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "gpt-4o-mini",
+            "messages": [{"role": "user", "content": "把这张图改成真人风"}],
+            "files": [
+                {
+                    "id": "file-1",
+                    "filename": "input.png",
+                    "content_type": "image/png",
+                    "data_url": "data:image/png;base64,abc",
+                }
+            ],
+        }
+    )
+
+    messages = agent._messages(request, [])
+    context = "\n".join(str(getattr(message, "content", "")) for message in messages)
+
+    assert "Java 已随本次请求转发附件" in context
+    assert "input.png" in context
+    assert "data:image/png;base64,abc" in context
 
 
 def test_langchain_mcp_agent_calls_mcp_tool(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:

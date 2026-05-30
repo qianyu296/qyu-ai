@@ -25,9 +25,6 @@ class Settings(BaseModel):
 
     engine: str = "httpx"
     internal_token: str = ""
-    java_internal_base_url: str = ""
-    java_internal_token: str = ""
-    tool_loop_enabled: bool = False
     mcp_agent_enabled: bool = False
     mcp_config_path: str = ""
     max_tool_rounds: int = 8
@@ -35,10 +32,6 @@ class Settings(BaseModel):
     async_task_poll_interval_seconds: float = 5.0
     default_model: str = "gpt-4o-mini"
     request_timeout_seconds: float = 120.0
-
-    @property
-    def java_tool_execution_enabled(self) -> bool:
-        return bool(self.tool_loop_enabled and self.java_internal_base_url.strip() and self.java_internal_token.strip())
 
 
 @lru_cache
@@ -50,9 +43,6 @@ def get_settings() -> Settings:
     return Settings(
         engine=engine,
         internal_token=os.getenv("AI_GATEWAY_INTERNAL_TOKEN", "").strip(),
-        java_internal_base_url=os.getenv("AI_GATEWAY_JAVA_INTERNAL_BASE_URL", "").strip(),
-        java_internal_token=os.getenv("AI_GATEWAY_JAVA_INTERNAL_TOKEN", "").strip(),
-        tool_loop_enabled=os.getenv("AI_GATEWAY_TOOL_LOOP_ENABLED", "false").strip().lower() == "true",
         mcp_agent_enabled=os.getenv("AI_GATEWAY_MCP_AGENT_ENABLED", "false").strip().lower() == "true",
         mcp_config_path=os.getenv("AI_GATEWAY_MCP_CONFIG_PATH", "").strip(),
         max_tool_rounds=max(1, int(os.getenv("AI_GATEWAY_MAX_TOOL_ROUNDS", "8"))),

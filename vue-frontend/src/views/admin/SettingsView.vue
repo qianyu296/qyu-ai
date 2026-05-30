@@ -209,12 +209,12 @@ function createDefaultConfig(): AdminConfig {
     SMTP_FROM_NAME: 'QYU.AI',
     SMTP_SSL: false,
     SMTP_STARTTLS: true,
-    MODEL_GATEWAY_CLIENT: 'native',
+    MODEL_GATEWAY_CLIENT: 'python',
     PYTHON_AI_GATEWAY_BASE_URL: 'http://localhost:8001',
     PYTHON_AI_GATEWAY_API_KEY: '',
     PYTHON_AI_GATEWAY_CONNECT_TIMEOUT_MS: 5000,
     PYTHON_AI_GATEWAY_READ_TIMEOUT_MS: 120000,
-    PYTHON_AI_GATEWAY_FALLBACK_TO_NATIVE: true,
+    PYTHON_AI_GATEWAY_MCP_AGENT_ENABLED: true,
   }
 }
 
@@ -272,12 +272,12 @@ function normalizeAdminConfig(payload?: Partial<AdminConfig> | null): AdminConfi
     SMTP_FROM_NAME: payload?.SMTP_FROM_NAME ?? 'QYU.AI',
     SMTP_SSL: payload?.SMTP_SSL ?? defaults.SMTP_SSL,
     SMTP_STARTTLS: payload?.SMTP_STARTTLS ?? defaults.SMTP_STARTTLS,
-    MODEL_GATEWAY_CLIENT: payload?.MODEL_GATEWAY_CLIENT ?? defaults.MODEL_GATEWAY_CLIENT,
+    MODEL_GATEWAY_CLIENT: 'python',
     PYTHON_AI_GATEWAY_BASE_URL: payload?.PYTHON_AI_GATEWAY_BASE_URL ?? defaults.PYTHON_AI_GATEWAY_BASE_URL,
     PYTHON_AI_GATEWAY_API_KEY: payload?.PYTHON_AI_GATEWAY_API_KEY ?? '',
     PYTHON_AI_GATEWAY_CONNECT_TIMEOUT_MS: payload?.PYTHON_AI_GATEWAY_CONNECT_TIMEOUT_MS ?? defaults.PYTHON_AI_GATEWAY_CONNECT_TIMEOUT_MS,
     PYTHON_AI_GATEWAY_READ_TIMEOUT_MS: payload?.PYTHON_AI_GATEWAY_READ_TIMEOUT_MS ?? defaults.PYTHON_AI_GATEWAY_READ_TIMEOUT_MS,
-    PYTHON_AI_GATEWAY_FALLBACK_TO_NATIVE: payload?.PYTHON_AI_GATEWAY_FALLBACK_TO_NATIVE ?? defaults.PYTHON_AI_GATEWAY_FALLBACK_TO_NATIVE,
+    PYTHON_AI_GATEWAY_MCP_AGENT_ENABLED: payload?.PYTHON_AI_GATEWAY_MCP_AGENT_ENABLED ?? defaults.PYTHON_AI_GATEWAY_MCP_AGENT_ENABLED,
   }
 }
 
@@ -473,13 +473,6 @@ const retrievalProviderOptions = [
 
 const embeddingEngineOptions = [
   { label: 'OpenAI Compatible', value: 'openai' },
-]
-
-const modelGatewayClientOptions = [
-  { label: 'Native Java', value: 'native' },
-  { label: 'FastAPI Python', value: 'python' },
-  { label: 'LangChain4j', value: 'langchain4j' },
-  { label: 'Hybrid', value: 'hybrid' },
 ]
 
 const embeddingUpstreamOptions = computed(() => [
@@ -1191,18 +1184,20 @@ watch(
                   <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">模型调用通道</div>
                   <div class="rounded-2xl border border-gray-200 bg-gray-50 p-4 dark:border-gray-800 dark:bg-gray-900/60">
                     <div class="grid gap-4 md:grid-cols-2">
-                      <label class="block">
+                      <div class="block">
                         <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">当前通道</div>
-                        <AppSelect v-model="form.MODEL_GATEWAY_CLIENT" :options="modelGatewayClientOptions" />
-                        <div class="mt-2 text-xs text-gray-500 dark:text-gray-400">
-                          保存后立即影响后端模型调用路径；前端聊天接口保持不变。
+                        <div class="rounded-xl bg-white px-4 py-2.5 text-sm font-medium text-gray-900 dark:bg-gray-950 dark:text-gray-100">
+                          FastAPI Python
                         </div>
-                      </label>
+                        <div class="mt-2 text-xs text-gray-500 dark:text-gray-400">
+                          Java 后端只转发业务上下文；模型请求、MCP 工具调用和 agent loop 均由 Python 网关负责。
+                        </div>
+                      </div>
 
                       <label class="flex items-end">
                         <span class="flex w-full items-center gap-2 rounded-xl bg-white px-4 py-3 text-sm text-gray-700 dark:bg-gray-950 dark:text-gray-200">
-                          <input v-model="form.PYTHON_AI_GATEWAY_FALLBACK_TO_NATIVE" type="checkbox" class="h-4 w-4" />
-                          Python 网关失败时回退 Native
+                          <input v-model="form.PYTHON_AI_GATEWAY_MCP_AGENT_ENABLED" type="checkbox" class="h-4 w-4" />
+                          Python 网关启用 MCP Agent
                         </span>
                       </label>
 
