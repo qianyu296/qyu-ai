@@ -386,6 +386,7 @@
   "adminSettings.tabs.connections": "连接",
   "adminSettings.tabs.models": "模型",
   "adminSettings.tabs.evaluations": "评测",
+  "adminSettings.tabs.mcp": "MCP",
   "adminSettings.tabs.integrations": "集成",
   "adminSettings.tabs.documents": "文档",
   "adminSettings.tabs.web": "Web 搜索",

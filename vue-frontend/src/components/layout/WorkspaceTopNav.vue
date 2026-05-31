@@ -17,10 +17,6 @@ const items = computed(() => {
   ]
 
   if (authStore.isAdmin) {
-    base.unshift(
-      { label: t('workspaceNav.models'), to: '/workspace/models' },
-    )
-
     base.push(
       { label: t('workspaceNav.skills'), to: '/workspace/skills', disabled: true },
       { label: t('workspaceNav.tools'), to: '/workspace/tools', disabled: true },

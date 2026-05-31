@@ -9,6 +9,12 @@ type ServerDraft = Partial<McpServerItem> & {
   headersText: string
 }
 
+withDefaults(defineProps<{
+  embedded?: boolean
+}>(), {
+  embedded: false,
+})
+
 const servers = ref<McpServerItem[]>([])
 const tools = ref<McpToolItem[]>([])
 const selectedServerId = ref('')
@@ -214,11 +220,14 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col bg-white text-gray-900 dark:bg-gray-950 dark:text-gray-100">
-    <AdminTopNav />
+  <div
+    class="flex h-full min-h-0 flex-col text-gray-900 dark:text-gray-100"
+    :class="embedded ? '' : 'bg-white dark:bg-gray-950'"
+  >
+    <AdminTopNav v-if="!embedded" />
 
-    <main class="min-h-0 flex-1 overflow-y-auto px-4 py-5 lg:px-8">
-      <div class="mx-auto flex max-w-7xl flex-col gap-5">
+    <main class="min-h-0 flex-1 overflow-y-auto" :class="embedded ? '' : 'px-4 py-5 lg:px-8'">
+      <div class="mx-auto flex max-w-7xl flex-col gap-5" :class="embedded ? '' : ''">
         <header class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <h1 class="text-xl font-semibold">MCP 工具连接</h1>

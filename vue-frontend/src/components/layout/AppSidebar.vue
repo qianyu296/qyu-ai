@@ -40,8 +40,6 @@ const navItems = computed(() => {
 
   if (authStore.isAdmin) {
     items.push(
-      { label: t('sidebar.models'), to: '/workspace/models', icon: 'models' },
-      { label: 'MCP', to: '/admin/mcp', icon: 'tools' },
       { label: t('sidebar.adminSettings'), to: '/admin/settings/general', icon: 'admin-settings' },
       { label: t('sidebar.users'), to: '/admin/users/overview', icon: 'users' },
     )
@@ -175,6 +173,11 @@ async function navigateToPath(path: string) {
   }
 
   await router.push(path)
+}
+
+function isNavItemActive(path: string) {
+  const normalized = path.replace(/\/general$|\/overview$/, '')
+  return route.path === path || route.path.startsWith(`${path}/`) || route.path.startsWith(`${normalized}/`)
 }
 
 async function toggleSearchInput() {
@@ -397,7 +400,7 @@ watch(
           class="flex w-full items-center rounded-2xl text-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/25"
           :class="[
             isRail ? 'h-10 gap-3 px-2.5 md:justify-center md:px-0' : 'gap-3 px-2.5 py-2',
-            route.path === item.to || route.path.startsWith(`${item.to}/`)
+            isNavItemActive(item.to)
               ? 'bg-gray-100 text-gray-900 dark:bg-gray-900 dark:text-gray-100'
               : 'text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-900',
           ]"

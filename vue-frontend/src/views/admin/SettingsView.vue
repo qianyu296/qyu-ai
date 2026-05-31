@@ -6,6 +6,8 @@ import AppSelect from '@/components/common/AppSelect.vue'
 import AdminTopNav from '@/components/layout/AdminTopNav.vue'
 import { useDialog } from '@/composables/useDialog'
 import { useRedirectNavigation } from '@/composables/useRedirectNavigation'
+import McpView from '@/views/admin/McpView.vue'
+import ModelsView from '@/views/workspace/ModelsView.vue'
 import type {
   AdminConfig,
   ApiError,
@@ -49,6 +51,15 @@ type ToggleKey =
   | 'ENABLE_USER_STATUS'
 
 const authStore = useAuthStore()
+const props = withDefaults(defineProps<{
+  tab?: string
+  modelMode?: 'list' | 'create' | 'edit'
+  modelId?: string
+}>(), {
+  tab: '',
+  modelMode: 'list',
+  modelId: '',
+})
 const { route, router, replaceWithCurrentRedirect } = useRedirectNavigation('/')
 const { t } = useI18n()
 const { confirm } = useDialog()
@@ -57,8 +68,9 @@ const adminTabs: AdminTab[] = [
   { id: 'general', label: 'adminSettings.tabs.general', keywords: ['general', 'auth', 'features'], implemented: true },
   { id: 'email', label: 'adminSettings.tabs.email', keywords: ['email', 'smtp', 'verification'], implemented: true },
   { id: 'connections', label: 'adminSettings.tabs.connections', keywords: ['connections', 'api', 'openai'], implemented: false },
-  { id: 'models', label: 'adminSettings.tabs.models', keywords: ['models', 'workspace'], implemented: false },
+  { id: 'models', label: 'adminSettings.tabs.models', keywords: ['models', 'workspace'], implemented: true },
   { id: 'evaluations', label: 'adminSettings.tabs.evaluations', keywords: ['evaluations', 'feedback'], implemented: false },
+  { id: 'mcp', label: 'adminSettings.tabs.mcp', keywords: ['mcp', 'tools', 'agent'], implemented: true },
   { id: 'integrations', label: 'adminSettings.tabs.integrations', keywords: ['integrations', 'tools'], implemented: false },
   { id: 'documents', label: 'adminSettings.tabs.documents', keywords: ['documents', 'rag', 'knowledge'], implemented: true },
   { id: 'web', label: 'adminSettings.tabs.web', keywords: ['web', 'search'], implemented: false },
@@ -498,12 +510,14 @@ const filteredTabs = computed(() => {
 })
 
 const selectedTab = computed(() => {
-  const tab = String(route.params.tab ?? 'general')
+  const tab = props.tab || String(route.params.tab ?? 'general')
   return adminTabs.some((item) => item.id === tab) ? tab : 'general'
 })
 const selectedTabMeta = computed(() => (
   adminTabs.find((item) => item.id === selectedTab.value) ?? adminTabs[0]
 ))
+const usesEmbeddedPage = computed(() => selectedTab.value === 'models' || selectedTab.value === 'mcp')
+const shouldShowSettingsGate = computed(() => !usesEmbeddedPage.value)
 const versionText = computed(() => version.value?.version ?? t('adminSettings.unknownVersion'))
 const canEditAdminEmail = computed(() => form.value.SHOW_ADMIN_DETAILS)
 const canEditApiRestrictions = computed(() => (
@@ -717,14 +731,14 @@ watch(
       </div>
 
       <div
-        v-if="isLoading"
+        v-if="shouldShowSettingsGate && isLoading"
         class="rounded-3xl border border-gray-200 bg-white p-8 text-center text-sm text-gray-500 dark:border-gray-800 dark:bg-gray-950 dark:text-gray-400"
       >
         {{ t('adminSettings.loading') }}
       </div>
 
       <div
-        v-else-if="loadError"
+        v-else-if="shouldShowSettingsGate && loadError"
         class="rounded-3xl bg-red-50 px-5 py-4 text-sm text-red-600 dark:bg-red-950/40 dark:text-red-300"
       >
         {{ loadError }}
@@ -765,7 +779,13 @@ watch(
         </div>
         </aside>
 
-        <section ref="contentSectionRef" class="min-h-0 flex-1 rounded-3xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-gray-950 lg:p-6">
+        <section
+          ref="contentSectionRef"
+          class="min-h-0 flex-1"
+          :class="usesEmbeddedPage
+            ? ''
+            : 'rounded-3xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-gray-950 lg:p-6'"
+        >
         <form
           v-if="selectedTab === 'general'"
           class="flex h-full flex-col text-sm"
@@ -2039,6 +2059,20 @@ watch(
             </button>
           </div>
         </form>
+
+        <ModelsView
+          v-else-if="selectedTab === 'models'"
+          class="h-full"
+          embedded
+          :mode="modelMode"
+          :model-id="modelId"
+        />
+
+        <McpView
+          v-else-if="selectedTab === 'mcp'"
+          class="h-full"
+          embedded
+        />
 
         <div v-else class="flex h-full flex-col justify-center rounded-2xl border border-dashed border-gray-300 bg-gray-50 p-8 text-center dark:border-gray-700 dark:bg-gray-900/40">
           <div class="text-lg font-medium text-gray-900 dark:text-gray-100">

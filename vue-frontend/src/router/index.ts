@@ -50,27 +50,29 @@ const routes: RouteRecordRaw[] = [
       },
       {
         path: 'workspace/models',
-        name: 'WorkspaceModels',
-        component: () => import('@/views/workspace/ModelsView.vue'),
+        redirect: (to) => ({
+          name: 'AdminSettings',
+          params: { tab: 'models' },
+          query: to.query,
+        }),
         meta: { requiresAdmin: true },
-        props: { mode: 'list' },
       },
       {
         path: 'workspace/models/create',
-        name: 'WorkspaceModelsCreate',
-        component: () => import('@/views/workspace/ModelsView.vue'),
+        redirect: (to) => ({
+          name: 'AdminSettingsModelsCreate',
+          query: to.query,
+        }),
         meta: { requiresAdmin: true },
-        props: { mode: 'create' },
       },
       {
         path: 'workspace/models/edit/:modelId',
-        name: 'WorkspaceModelsEdit',
-        component: () => import('@/views/workspace/ModelsView.vue'),
-        meta: { requiresAdmin: true },
-        props: (route) => ({
-          mode: 'edit',
-          modelId: String(route.params.modelId ?? ''),
+        redirect: (to) => ({
+          name: 'AdminSettingsModelsEdit',
+          params: { modelId: String(to.params.modelId ?? '') },
+          query: to.query,
         }),
+        meta: { requiresAdmin: true },
       },
       {
         path: 'workspace/knowledge',
@@ -120,6 +122,24 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAdmin: true },
       },
       {
+        path: 'admin/settings/models/create',
+        name: 'AdminSettingsModelsCreate',
+        component: () => import('@/views/admin/SettingsView.vue'),
+        meta: { requiresAdmin: true },
+        props: { tab: 'models', modelMode: 'create' },
+      },
+      {
+        path: 'admin/settings/models/edit/:modelId',
+        name: 'AdminSettingsModelsEdit',
+        component: () => import('@/views/admin/SettingsView.vue'),
+        meta: { requiresAdmin: true },
+        props: (route) => ({
+          tab: 'models',
+          modelMode: 'edit',
+          modelId: String(route.params.modelId ?? ''),
+        }),
+      },
+      {
         path: 'admin/settings/:tab',
         name: 'AdminSettings',
         component: () => import('@/views/admin/SettingsView.vue'),
@@ -128,8 +148,11 @@ const routes: RouteRecordRaw[] = [
       },
       {
         path: 'admin/mcp',
-        name: 'AdminMcp',
-        component: () => import('@/views/admin/McpView.vue'),
+        redirect: (to) => ({
+          name: 'AdminSettings',
+          params: { tab: 'mcp' },
+          query: to.query,
+        }),
         meta: { requiresAdmin: true },
       },
     ],

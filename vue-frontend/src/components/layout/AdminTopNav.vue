@@ -12,7 +12,6 @@ const items = [
   { labelKey: 'adminNav.analytics', to: '/admin/analytics', disabled: true },
   { labelKey: 'adminNav.evaluations', to: '/admin/evaluations', disabled: true },
   { labelKey: 'adminNav.functions', to: '/admin/functions', disabled: true },
-  { labelKey: 'MCP', to: '/admin/mcp' },
   { labelKey: 'adminNav.settings', to: '/admin/settings/general' },
 ]
 

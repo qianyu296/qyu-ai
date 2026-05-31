@@ -49,3 +49,11 @@ cp .env.example .env
 Java 会把聊天请求中的 `files` 等业务元数据随请求转发给网关。MCP Agent 会把这些附件写入模型上下文；需要图像编辑、图生图或文件相关能力时，由 Python 侧模型工具循环选择并填充对应 MCP 工具参数。
 
 `GET /v1/mcp-agent/status` 用于确认当前运行中的 Python 进程是否启用了 MCP Agent、解析到了哪个 MCP 配置文件，以及实际加载了哪些工具。该接口同样受 `AI_GATEWAY_INTERNAL_TOKEN` 保护。
+
+## 后续：LlamaIndex 上下文压缩与 RAG
+
+阶段 4/5 计划把会话记忆、上下文压缩、RAG 检索增强和滑动窗口历史读取迁到 Python AI Gateway，并优先使用 LlamaIndex 实现。Java 继续负责会话历史、知识库权限和摘要元数据持久化；Python 负责运行时 token 预算、短期窗口、长期摘要、retriever/rerank、citation 和最终 messages 组装。
+
+该方向会替换旧的手写会话压缩逻辑。压缩触发必须基于模型上下文窗口、预留输出预算、RAG/工具预算和真实 token 估算，不能再按固定消息数或粗略字符数触发。详细方案见 `java-backend/docs/FastAPI_AI网关迁移方案.md` 的阶段 4/5。
+
+后续会引入 Redis / Redis Stack 作为记忆加速层：缓存热会话窗口、LlamaIndex memory 状态、长期用户记忆向量索引和短 TTL 的上下文组装结果。Redis 只作为可重建的加速层和派生记忆层；完整聊天记录、权限、文件和知识库元数据仍以 Java 后端和数据库为准。

@@ -386,6 +386,7 @@
   "adminSettings.tabs.connections": "Connections",
   "adminSettings.tabs.models": "Models",
   "adminSettings.tabs.evaluations": "Evaluations",
+  "adminSettings.tabs.mcp": "MCP",
   "adminSettings.tabs.integrations": "Integrations",
   "adminSettings.tabs.documents": "Documents",
   "adminSettings.tabs.web": "Web Search",

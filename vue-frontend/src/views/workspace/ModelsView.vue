@@ -73,9 +73,11 @@ interface RemoteModelCandidate {
 const props = withDefaults(defineProps<{
   mode?: 'list' | 'create' | 'edit'
   modelId?: string
+  embedded?: boolean
 }>(), {
   mode: 'list',
   modelId: '',
+  embedded: false,
 })
 
 const { pushWithCurrentRedirect, replaceWithCurrentRedirect } = useRedirectNavigation('/')
@@ -165,6 +167,11 @@ const activeUpstreams = computed(() => upstreams.value.filter((item) => item.ena
 const selectedUpstream = computed(() => (
   activeUpstreams.value.find((item) => item.id === selectedUpstreamId.value) ?? null
 ))
+const modelListPath = computed(() => props.embedded ? '/admin/settings/models' : '/workspace/models')
+const modelCreatePath = computed(() => props.embedded ? '/admin/settings/models/create' : '/workspace/models/create')
+const getModelEditPath = (modelId: string) => (
+  props.embedded ? `/admin/settings/models/edit/${modelId}` : `/workspace/models/edit/${modelId}`
+)
 const reasoningEffortOptions = computed<Array<{ label: string, value: ReasoningEffort }>>(() => [
   { label: t('models.reasoning.off'), value: '' },
   { label: t('models.reasoning.low'), value: 'low' },
@@ -492,7 +499,7 @@ async function closeEditor() {
   currentModelDetail.value = null
   resetForm()
   resetRemoteFetcher()
-  await replaceWithCurrentRedirect('/workspace/models')
+  await replaceWithCurrentRedirect(modelListPath.value)
 }
 
 async function handleCreate() {
@@ -504,7 +511,7 @@ async function handleCreate() {
   currentModelDetail.value = null
   resetForm()
   resetRemoteFetcher()
-  await pushWithCurrentRedirect('/workspace/models/create')
+  await pushWithCurrentRedirect(modelCreatePath.value)
 }
 
 async function syncEditorState() {
@@ -526,7 +533,7 @@ async function syncEditorState() {
     fillForm(model)
   } catch (error) {
     toast.error(getErrorMessage(error))
-    await replaceWithCurrentRedirect('/workspace/models')
+    await replaceWithCurrentRedirect(modelListPath.value)
   } finally {
     isLoadingEditor.value = false
   }
@@ -783,7 +790,7 @@ async function addSelectedRemoteModels() {
     if (successCount > 0) {
       toast.success(t('models.messages.modelsAdded', { count: successCount }))
       if (!failedResult) {
-        await replaceWithCurrentRedirect('/workspace/models')
+        await replaceWithCurrentRedirect(modelListPath.value)
         return
       }
     }
@@ -807,7 +814,7 @@ async function handleSubmit() {
     toast.success(t(isCreateMode.value ? 'models.messages.created' : 'models.messages.updated'))
 
     await Promise.all([loadModels(), loadTags()])
-    await replaceWithCurrentRedirect('/workspace/models')
+    await replaceWithCurrentRedirect(modelListPath.value)
   } catch (error) {
     toast.error(getErrorMessage(error))
   } finally {
@@ -851,7 +858,7 @@ async function handleDelete(model: ModelAdminListItem) {
 
     if (props.modelId === model.id) {
       currentModelDetail.value = null
-      await replaceWithCurrentRedirect('/workspace/models')
+      await replaceWithCurrentRedirect(modelListPath.value)
     }
 
     toast.success(t('models.messages.deleted'))
@@ -951,7 +958,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="flex h-full w-full flex-col">
-    <WorkspaceTopNav />
+    <WorkspaceTopNav v-if="!embedded" />
 
     <div class="mx-auto flex w-full max-w-7xl flex-col gap-4 px-3 py-4 md:px-5">
       <section class="overflow-hidden rounded-[28px] border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-950">
@@ -1797,7 +1804,7 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-600 shadow-sm transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-300 dark:hover:border-blue-900 dark:hover:bg-blue-950/30 dark:hover:text-blue-300"
-                @click="pushWithCurrentRedirect(`/workspace/models/edit/${model.id}`)"
+                @click="pushWithCurrentRedirect(getModelEditPath(model.id))"
               >
                 <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-3.5 w-3.5">
                   <path d="M2.75 10s2.5-4.25 7.25-4.25S17.25 10 17.25 10 14.75 14.25 10 14.25 2.75 10 2.75 10Z" stroke-linecap="round" stroke-linejoin="round" />
