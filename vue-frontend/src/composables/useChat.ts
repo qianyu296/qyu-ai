@@ -164,14 +164,39 @@ function buildHistoryFromFlatMessages(messages: FlatMessage[]) {
   }
 }
 
-function mergeFlatMessages(currentMessages: FlatMessage[], incomingMessages: FlatMessage[]) {
-  const byId = new Map<string, FlatMessage>()
-  for (const message of [...currentMessages, ...incomingMessages]) {
-    byId.set(message.id, message)
+function mergeUniqueIds(currentIds: string[] | undefined, incomingIds: string[] | undefined) {
+  const ids: string[] = []
+  for (const id of [...(currentIds ?? []), ...(incomingIds ?? [])]) {
+    if (id && !ids.includes(id)) {
+      ids.push(id)
+    }
   }
-  return Array.from(byId.values())
-    .sort((left, right) => (left.timestamp ?? 0) - (right.timestamp ?? 0))
-    .map((message, index) => ({ ...message, depth: index }))
+  return ids
+}
+
+function upsertMessagesIntoHistory(history: ChatHistory, messages: FlatMessage[]) {
+  const normalized = normalizeFlatMessages(messages)
+
+  for (const message of normalized) {
+    const { depth: _depth, modelItem: _modelItem, ...messageNode } = message
+    const existing = history.messages[message.id]
+    history.messages[message.id] = {
+      ...existing,
+      ...messageNode,
+      childrenIds: mergeUniqueIds(existing?.childrenIds, message.childrenIds),
+    }
+  }
+
+  for (const message of normalized) {
+    if (!message.parentId) {
+      continue
+    }
+
+    const parent = history.messages[message.parentId]
+    if (parent && !parent.childrenIds.includes(message.id)) {
+      parent.childrenIds.push(message.id)
+    }
+  }
 }
 
 function sortMessageIds(history: ChatHistory, ids: string[]) {
@@ -939,6 +964,7 @@ export function useChat() {
         params: { ...chat.params },
         history: cloneHistory(chat.history),
         messages: buildAllMessages(chat.history, modelStore.getModelById),
+        messages_complete: !hasMoreMessages.value,
         tags: [...chat.tags],
         files: [...chat.files],
         timestamp,
@@ -982,11 +1008,18 @@ export function useChat() {
     isLoadingMoreMessages.value = true
     try {
       const page = await chatApi.getMessages(chat.id, nextMessagesBefore.value)
-      const mergedMessages = mergeFlatMessages(flatMessages.value, normalizeFlatMessages(page.items))
-      chat.history = buildHistoryFromFlatMessages(mergedMessages)
-      chat.history.currentId = flatMessages.value.at(-1)?.id ?? chat.history.currentId
-      chat.messages = mergedMessages
-      flatMessages.value = mergedMessages
+      if (chatStore.currentChat?.id !== chat.id) {
+        return
+      }
+      const currentLeafId = resolveLeafId(chat.history, chat.history.currentId)
+      upsertMessagesIntoHistory(chat.history, normalizeFlatMessages(page.items))
+      chat.history.currentId = currentLeafId && chat.history.messages[currentLeafId]
+        ? currentLeafId
+        : resolveLeafId(chat.history, chat.history.currentId)
+      refreshVisibleMessages()
+      if (!flatMessages.value.length && currentLeafId) {
+        flatMessages.value = buildVisibleMessages(chat.history, modelStore.getModelById)
+      }
       hasMoreMessages.value = page.hasMore
       nextMessagesBefore.value = page.nextBefore
     } finally {

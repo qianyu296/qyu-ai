@@ -23,6 +23,8 @@ const emit = defineEmits<{
 const scrollContainer = ref<HTMLDivElement | null>(null)
 const autoScrollEnabled = ref(true)
 let previousScrollHeight = 0
+let loadMoreRequested = false
+let scrollRestorePending = false
 
 function isNearBottom() {
   const element = scrollContainer.value
@@ -36,10 +38,30 @@ function isNearBottom() {
 function handleScroll() {
   autoScrollEnabled.value = isNearBottom()
   const element = scrollContainer.value
-  if (element && element.scrollTop < 80 && props.hasMoreMessages && !props.isLoadingMoreMessages) {
+  if (element && element.scrollTop < 80 && props.hasMoreMessages && !props.isLoadingMoreMessages && !loadMoreRequested) {
     previousScrollHeight = element.scrollHeight
+    loadMoreRequested = true
+    scrollRestorePending = true
     emit('loadMore')
   }
+}
+
+function restoreScrollAfterPrepend() {
+  if (!scrollRestorePending || previousScrollHeight <= 0) {
+    return false
+  }
+
+  scrollRestorePending = false
+  nextTick(() => {
+    const element = scrollContainer.value
+    if (!element) {
+      previousScrollHeight = 0
+      return
+    }
+    element.scrollTop += element.scrollHeight - previousScrollHeight
+    previousScrollHeight = 0
+  })
+  return true
 }
 
 function scrollToBottom(force = false) {
@@ -103,19 +125,29 @@ function navigateBranch(message: FlatMessage, direction: -1 | 1) {
 watch(
   () => props.messages.length,
   () => {
-    if (previousScrollHeight > 0) {
-      nextTick(() => {
-        const element = scrollContainer.value
-        if (!element) {
-          previousScrollHeight = 0
-          return
-        }
-        element.scrollTop += element.scrollHeight - previousScrollHeight
-        previousScrollHeight = 0
-      })
+    if (restoreScrollAfterPrepend()) {
       return
     }
     scrollToBottom()
+  }
+)
+
+watch(
+  () => props.isLoadingMoreMessages,
+  (isLoading) => {
+    if (isLoading) {
+      return
+    }
+
+    loadMoreRequested = false
+    if (!scrollRestorePending) {
+      return
+    }
+
+    nextTick(() => {
+      scrollRestorePending = false
+      previousScrollHeight = 0
+    })
   }
 )
 
@@ -165,6 +197,8 @@ onMounted(() => {
           :disabled="isLoadingMoreMessages"
           @click="() => {
             previousScrollHeight = scrollContainer?.scrollHeight ?? 0
+            loadMoreRequested = true
+            scrollRestorePending = true
             emit('loadMore')
           }"
         >

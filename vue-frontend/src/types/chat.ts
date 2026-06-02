@@ -133,6 +133,7 @@ export interface SaveChatRequest {
     params?: Record<string, unknown>
     history: ChatHistory
     messages: FlatMessage[]
+    messages_complete?: boolean
     tags?: ChatTag[]
     files?: ChatFile[]
     timestamp?: number
