@@ -254,6 +254,147 @@ def test_internal_rag_delete_is_idempotent_when_collection_missing() -> None:
     assert payload["collectionMissing"] is True
 
 
+def test_internal_session_memory_index_query_purge_round_trip() -> None:
+    client = TestClient(app)
+    runtime = {
+        "provider": "qdrant",
+        "enabled": True,
+        "collectionName": "session_memory_gateway_round_trip",
+        "embeddingEngine": "mock",
+        "embeddingModel": "mock-embedding",
+        "qdrantUrl": ":memory:",
+        "qdrantApiKey": "",
+    }
+
+    index_response = client.post(
+        "/internal/session-memory/index",
+        json={
+            "userId": "user_1",
+            "chatId": "chat_alpha",
+            "messages": [
+                {
+                    "messageId": "m1",
+                    "role": "user",
+                    "content": "我们把 Redis 清理逻辑放在 nightly job 里。",
+                    "messageTs": 1717000001,
+                },
+                {
+                    "messageId": "m2",
+                    "role": "assistant",
+                    "content": "好的，session memory 也要在 purge 时一起删除。",
+                    "messageTs": 1717000002,
+                },
+            ],
+            "runtime": runtime,
+        },
+    )
+
+    index_payload = index_response.json()
+    assert index_response.status_code == 200
+    assert index_payload["status"] == "indexed"
+    assert index_payload["indexedCount"] == 2
+    assert index_payload["items"][0]["messageId"] == "m1"
+
+    query_response = client.post(
+        "/internal/session-memory/query",
+        json={
+            "userId": "user_1",
+            "chatId": "chat_alpha",
+            "query": "Redis 清理逻辑在哪里做？",
+            "topK": 4,
+            "runtime": runtime,
+        },
+    )
+
+    query_payload = query_response.json()
+    assert query_response.status_code == 200
+    assert query_payload["status"] == "hit"
+    assert query_payload["candidates"]
+    assert query_payload["candidates"][0]["type"] == "chat_session_message"
+    assert query_payload["candidates"][0]["chat_id"] == "chat_alpha"
+
+    purge_response = client.post(
+        "/internal/session-memory/purge",
+        json={
+            "userId": "user_1",
+            "chatId": "chat_alpha",
+            "runtime": runtime,
+        },
+    )
+
+    purge_payload = purge_response.json()
+    assert purge_response.status_code == 200
+    assert purge_payload["status"] == "deleted"
+
+    empty_response = client.post(
+        "/internal/session-memory/query",
+        json={
+            "userId": "user_1",
+            "chatId": "chat_alpha",
+            "query": "Redis 清理逻辑在哪里做？",
+            "topK": 4,
+            "runtime": runtime,
+        },
+    )
+
+    empty_payload = empty_response.json()
+    assert empty_response.status_code == 200
+    assert empty_payload["status"] == "miss"
+    assert empty_payload["candidates"] == []
+
+
+def test_internal_session_memory_query_respects_excluded_message_ids() -> None:
+    client = TestClient(app)
+    runtime = {
+        "provider": "qdrant",
+        "enabled": True,
+        "collectionName": "session_memory_gateway_excluded",
+        "embeddingEngine": "mock",
+        "embeddingModel": "mock-embedding",
+        "qdrantUrl": ":memory:",
+        "qdrantApiKey": "",
+    }
+
+    client.post(
+        "/internal/session-memory/index",
+        json={
+            "userId": "user_1",
+            "chatId": "chat_beta",
+            "messages": [
+                {
+                    "messageId": "m10",
+                    "role": "user",
+                    "content": "知识库检索的 topK 现在默认是 4。",
+                    "messageTs": 1717000101,
+                },
+                {
+                    "messageId": "m11",
+                    "role": "assistant",
+                    "content": "如果当前轮已经带了这条消息，就不能重复注入。",
+                    "messageTs": 1717000102,
+                },
+            ],
+            "runtime": runtime,
+        },
+    )
+
+    response = client.post(
+        "/internal/session-memory/query",
+        json={
+            "userId": "user_1",
+            "chatId": "chat_beta",
+            "query": "topK 默认是多少？",
+            "topK": 4,
+            "excludedMessageIds": ["m10"],
+            "runtime": runtime,
+        },
+    )
+
+    payload = response.json()
+    assert response.status_code == 200
+    assert all(item["message_id"] != "m10" for item in payload["candidates"])
+
+
 def test_chat_completion_requires_java_supplied_upstream() -> None:
     client = TestClient(app)
 
