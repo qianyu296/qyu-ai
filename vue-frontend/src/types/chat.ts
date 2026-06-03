@@ -120,14 +120,6 @@ export interface ChatContextStatus {
   merged_rag_items?: number
   window_expanded_rag_items?: number
   tool_tokens_reserved?: number
-  session_memory_provider?: string
-  session_memory_status?: string
-  session_memory_scope?: string
-  session_memory_items?: number
-  session_memory_tokens?: number
-  session_memory_budget_status?: string
-  session_memory_score_threshold?: number
-  session_memory_error?: unknown
   history_page_need_more?: boolean
   memory_provider?: string
   memory_status?: string

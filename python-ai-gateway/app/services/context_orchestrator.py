@@ -226,13 +226,6 @@ class ContextOrchestrator:
             "mergedRagItems": rag_result.merged_rag_items,
             "windowExpandedRagItems": rag_result.window_expanded_items,
             "toolTokensReserved": request.reserved_tool_tokens,
-            "sessionMemoryProvider": semantic_status.get("provider"),
-            "sessionMemoryStatus": semantic_status.get("status"),
-            "sessionMemoryScope": semantic_status.get("scope"),
-            "sessionMemoryItems": semantic_status.get("items", 0),
-            "sessionMemoryTokens": semantic_tokens,
-            "sessionMemoryBudgetStatus": semantic_status.get("budgetStatus"),
-            "sessionMemoryScoreThreshold": semantic_status.get("scoreThreshold"),
             "historyPageNeedMore": history_page_request["needMore"],
             "memoryProvider": memory_result.provider,
             "memoryStatus": memory_result.status,
@@ -246,8 +239,6 @@ class ContextOrchestrator:
             context_status["memoryError"] = memory_result.error
         if rag_result.error:
             context_status["ragError"] = rag_result.error
-        if semantic_status.get("error"):
-            context_status["sessionMemoryError"] = semantic_status.get("error")
 
         return {
             "messages": final_messages,
