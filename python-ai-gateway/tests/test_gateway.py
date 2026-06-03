@@ -43,6 +43,217 @@ def test_health_probe() -> None:
     assert response.json() == {"status": "ok", "service": "python-ai-gateway"}
 
 
+def test_internal_rag_index_query_delete_round_trip() -> None:
+    client = TestClient(app)
+    runtime = {
+        "provider": "qdrant",
+        "enabled": True,
+        "chunkSize": 40,
+        "chunkOverlap": 5,
+        "collectionName": "rag_gateway_test_round_trip",
+        "embeddingEngine": "mock",
+        "embeddingModel": "mock-embedding",
+        "qdrantUrl": ":memory:",
+        "qdrantApiKey": "",
+    }
+
+    index_response = client.post(
+        "/internal/rag/index-file",
+        json={
+            "userId": "user_1",
+            "knowledgeId": "kb_alpha",
+            "fileId": "file_alpha",
+            "filename": "alpha.md",
+            "contentType": "text/markdown",
+            "extractedText": "Redis 缓存清理通过 internal context cache purge 完成。 " * 8,
+            "runtime": runtime,
+        },
+    )
+
+    index_payload = index_response.json()
+    assert index_response.status_code == 200
+    assert index_payload["status"] == "indexed"
+    assert index_payload["chunkCount"] > 0
+    assert index_payload["chunks"][0]["metadata"]["knowledge_id"] == "kb_alpha"
+    assert index_payload["chunks"][0]["metadata"]["file_id"] == "file_alpha"
+
+    query_response = client.post(
+        "/internal/rag/query",
+        json={
+            "userId": "user_1",
+            "query": "Redis 缓存如何清理？",
+            "knowledgeIds": ["kb_alpha"],
+            "topK": 8,
+            "runtime": runtime,
+        },
+    )
+
+    query_payload = query_response.json()
+    assert query_response.status_code == 200
+    assert query_payload["status"] == "hit"
+    assert query_payload["items"]
+    assert all(item["knowledge_id"] == "kb_alpha" for item in query_payload["items"])
+    assert all(item["file_id"] == "file_alpha" for item in query_payload["items"])
+
+    delete_response = client.post(
+        "/internal/rag/delete-file",
+        json={
+            "userId": "user_1",
+            "knowledgeId": "kb_alpha",
+            "fileId": "file_alpha",
+            "runtime": runtime,
+        },
+    )
+
+    delete_payload = delete_response.json()
+    assert delete_response.status_code == 200
+    assert delete_payload["status"] == "deleted"
+
+    empty_response = client.post(
+        "/internal/rag/query",
+        json={
+            "userId": "user_1",
+            "query": "Redis 缓存如何清理？",
+            "knowledgeIds": ["kb_alpha"],
+            "topK": 8,
+            "runtime": runtime,
+        },
+    )
+
+    empty_payload = empty_response.json()
+    assert empty_response.status_code == 200
+    assert empty_payload["status"] == "miss"
+    assert empty_payload["items"] == []
+
+
+def test_internal_rag_query_supports_knowledge_and_file_filters() -> None:
+    client = TestClient(app)
+    runtime = {
+        "provider": "qdrant",
+        "enabled": True,
+        "chunkSize": 48,
+        "chunkOverlap": 6,
+        "collectionName": "rag_gateway_test_filters",
+        "embeddingEngine": "mock",
+        "embeddingModel": "mock-embedding",
+        "qdrantUrl": ":memory:",
+        "qdrantApiKey": "",
+    }
+
+    client.post(
+        "/internal/rag/index-file",
+        json={
+            "userId": "user_1",
+            "knowledgeId": "kb_alpha",
+            "fileId": "file_alpha",
+            "filename": "alpha.md",
+            "contentType": "text/markdown",
+            "extractedText": "Alpha 文档介绍 Redis memory meta 与缓存清理。 " * 6,
+            "runtime": runtime,
+        },
+    )
+    client.post(
+        "/internal/rag/index-file",
+        json={
+            "userId": "user_1",
+            "knowledgeId": "kb_beta",
+            "fileId": "file_beta",
+            "filename": "beta.md",
+            "contentType": "text/markdown",
+            "extractedText": "Beta 文档介绍 Python AI Gateway 和向量检索。 " * 6,
+            "runtime": runtime,
+        },
+    )
+
+    knowledge_filtered = client.post(
+        "/internal/rag/query",
+        json={
+            "query": "向量检索",
+            "knowledgeIds": ["kb_beta"],
+            "topK": 10,
+            "runtime": runtime,
+        },
+    ).json()
+    assert knowledge_filtered["status"] == "hit"
+    assert knowledge_filtered["items"]
+    assert {item["knowledge_id"] for item in knowledge_filtered["items"]} == {"kb_beta"}
+
+    file_filtered = client.post(
+        "/internal/rag/query",
+        json={
+            "query": "缓存清理",
+            "knowledgeIds": ["kb_alpha", "kb_beta"],
+            "fileIds": ["file_alpha"],
+            "topK": 10,
+            "runtime": runtime,
+        },
+    ).json()
+    assert file_filtered["status"] == "hit"
+    assert file_filtered["items"]
+    assert {item["file_id"] for item in file_filtered["items"]} == {"file_alpha"}
+
+
+def test_internal_rag_query_returns_miss_when_collection_missing() -> None:
+    client = TestClient(app)
+    runtime = {
+        "provider": "qdrant",
+        "enabled": True,
+        "chunkSize": 40,
+        "chunkOverlap": 5,
+        "collectionName": "rag_missing_collection_query",
+        "embeddingEngine": "mock",
+        "embeddingModel": "mock-embedding",
+        "qdrantUrl": ":memory:",
+        "qdrantApiKey": "",
+    }
+
+    response = client.post(
+        "/internal/rag/query",
+        json={
+            "query": "还没有任何索引",
+            "knowledgeIds": ["kb_missing"],
+            "topK": 4,
+            "runtime": runtime,
+        },
+    )
+
+    payload = response.json()
+    assert response.status_code == 200
+    assert payload["status"] == "miss"
+    assert payload["items"] == []
+    assert payload["collectionMissing"] is True
+
+
+def test_internal_rag_delete_is_idempotent_when_collection_missing() -> None:
+    client = TestClient(app)
+    runtime = {
+        "provider": "qdrant",
+        "enabled": True,
+        "chunkSize": 40,
+        "chunkOverlap": 5,
+        "collectionName": "rag_missing_collection_delete",
+        "embeddingEngine": "mock",
+        "embeddingModel": "mock-embedding",
+        "qdrantUrl": ":memory:",
+        "qdrantApiKey": "",
+    }
+
+    response = client.post(
+        "/internal/rag/delete-file",
+        json={
+            "userId": "user_1",
+            "knowledgeId": "kb_missing",
+            "fileId": "file_missing",
+            "runtime": runtime,
+        },
+    )
+
+    payload = response.json()
+    assert response.status_code == 200
+    assert payload["status"] == "deleted"
+    assert payload["collectionMissing"] is True
+
+
 def test_chat_completion_requires_java_supplied_upstream() -> None:
     client = TestClient(app)
 
@@ -1187,6 +1398,97 @@ def test_mcp_agent_rewrites_attachment_image_urls_to_inline_images() -> None:
 
     assert "images" not in arguments
     assert arguments["image_urls"] == ["data:image/png;base64,abc"]
+
+
+def test_mcp_agent_removes_model_hallucinated_image_asset_url() -> None:
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    class FakeTool:
+        name = "mcp_edit_image"
+        mcp_name = "edit_image"
+        description = "[mcp] 编辑图片"
+        input_schema = {"type": "object", "properties": {"image_urls": {"type": "array"}, "prompt": {"type": "string"}}}
+
+    agent = LangChainMcpAgent(get_settings())
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "gpt-4o-mini",
+            "messages": [{"role": "user", "content": "把这张图改成动漫风"}],
+            "files": [
+                {
+                    "id": "file-1",
+                    "filename": "input.png",
+                    "content_type": "image/png",
+                    "url": "https://example.com/input.png",
+                    "data_url": "data:image/png;base64,abc",
+                }
+            ],
+        }
+    )
+
+    arguments = agent._tool_arguments(
+        request,
+        FakeTool(),
+        "mcp_edit_image",
+        {
+            "prompt": "动漫风",
+            "image_asset_url": "https://example.com/input.png",
+        },
+    )
+
+    assert arguments["image_urls"] == ["data:image/png;base64,abc"]
+    assert "image_asset_url" not in arguments
+    assert "url" not in arguments
+
+
+def test_mcp_agent_never_uses_asset_url_schema_as_final_edit_input() -> None:
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    class FakeTool:
+        name = "mcp_edit_image"
+        mcp_name = "edit_image"
+        description = "[mcp] 编辑图片"
+        input_schema = {"type": "object", "properties": {"image_asset_url": {"type": "string"}, "prompt": {"type": "string"}}}
+
+    agent = LangChainMcpAgent(get_settings())
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "gpt-4o-mini",
+            "messages": [{"role": "user", "content": "把这张图改成动漫风"}],
+            "files": [{"id": "file-1", "filename": "input.png", "content_type": "image/png", "data_url": "data:image/png;base64,abc"}],
+        }
+    )
+
+    arguments = agent._tool_arguments(request, FakeTool(), "mcp_edit_image", {"prompt": "动漫风"})
+
+    assert arguments["images"] == [{"data": "abc", "filename": "input.png", "mime_type": "image/png"}]
+    assert "image_asset_url" not in arguments
+
+
+def test_mcp_agent_blocks_edit_image_tool_call_without_image_input() -> None:
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    class FakeTool:
+        name = "mcp_edit_image"
+        mcp_name = "edit_image"
+        description = "[mcp] 编辑图片"
+        input_schema = {"type": "object", "properties": {"images": {"type": "array"}, "prompt": {"type": "string"}}}
+
+    agent = LangChainMcpAgent(get_settings())
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "gpt-4o-mini",
+            "messages": [{"role": "user", "content": "把图片改成动漫风"}],
+        }
+    )
+    prepared = asyncio.run(agent._prepare_edit_image_arguments(request, {}, FakeTool(), "mcp_edit_image", {"prompt": "动漫风"}, []))
+
+    assert prepared == {"prompt": "动漫风"}
+    assert agent._has_edit_image_input(prepared) is False
+    assert json.loads(agent._missing_edit_image_input_result())["code"] == "edit_image_input_missing"
 
 
 def test_mcp_agent_rewrites_cached_image_path_to_inline_image(tmp_path) -> None:

@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 
 from app.api.internal.context import router as internal_context_router
+from app.api.internal.rag import router as internal_rag_router
 from app.api.v1.chat_completions import router as chat_completions_router
 from app.api.v1.models import router as models_router
 
@@ -16,3 +17,4 @@ async def health() -> dict[str, str]:
 app.include_router(models_router, prefix="/v1")
 app.include_router(chat_completions_router, prefix="/v1")
 app.include_router(internal_context_router, prefix="/internal")
+app.include_router(internal_rag_router, prefix="/internal")
