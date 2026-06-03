@@ -26,7 +26,7 @@ class Settings(BaseModel):
     engine: str = "httpx"
     internal_token: str = ""
     mcp_agent_enabled: bool = False
-    mcp_config_path: str = ""
+    mcp_config_path: str = "mcp_config.json"
     max_tool_rounds: int = 8
     async_task_max_tool_rounds: int = 50
     async_task_poll_interval_seconds: float = 5.0
@@ -51,7 +51,7 @@ def get_settings() -> Settings:
         engine=engine,
         internal_token=os.getenv("AI_GATEWAY_INTERNAL_TOKEN", "").strip(),
         mcp_agent_enabled=os.getenv("AI_GATEWAY_MCP_AGENT_ENABLED", "false").strip().lower() == "true",
-        mcp_config_path=os.getenv("AI_GATEWAY_MCP_CONFIG_PATH", "").strip(),
+        mcp_config_path=os.getenv("AI_GATEWAY_MCP_CONFIG_PATH", "mcp_config.json").strip() or "mcp_config.json",
         max_tool_rounds=max(1, int(os.getenv("AI_GATEWAY_MAX_TOOL_ROUNDS", "8"))),
         async_task_max_tool_rounds=max(1, int(os.getenv("AI_GATEWAY_ASYNC_TASK_MAX_TOOL_ROUNDS", "50"))),
         async_task_poll_interval_seconds=max(0.0, float(os.getenv("AI_GATEWAY_ASYNC_TASK_POLL_INTERVAL_SECONDS", "5"))),
