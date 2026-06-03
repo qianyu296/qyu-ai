@@ -32,6 +32,13 @@ class Settings(BaseModel):
     async_task_poll_interval_seconds: float = 5.0
     default_model: str = "gpt-4o-mini"
     request_timeout_seconds: float = 120.0
+    redis_url: str = ""
+    redis_password: str = ""
+    redis_key_prefix: str = "ai-gateway"
+    redis_memory_ttl_seconds: int = 86400
+    compression_model: str = ""
+    compression_base_url: str = ""
+    compression_api_key: str = ""
 
 
 @lru_cache
@@ -50,4 +57,11 @@ def get_settings() -> Settings:
         async_task_poll_interval_seconds=max(0.0, float(os.getenv("AI_GATEWAY_ASYNC_TASK_POLL_INTERVAL_SECONDS", "5"))),
         default_model=os.getenv("AI_GATEWAY_DEFAULT_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini",
         request_timeout_seconds=float(os.getenv("AI_GATEWAY_REQUEST_TIMEOUT_SECONDS", "120")),
+        redis_url=os.getenv("AI_GATEWAY_REDIS_URL", "").strip(),
+        redis_password=os.getenv("AI_GATEWAY_REDIS_PASSWORD", "").strip(),
+        redis_key_prefix=os.getenv("AI_GATEWAY_REDIS_KEY_PREFIX", "ai-gateway").strip() or "ai-gateway",
+        redis_memory_ttl_seconds=max(60, int(os.getenv("AI_GATEWAY_REDIS_MEMORY_TTL_SECONDS", "86400"))),
+        compression_model=os.getenv("AI_GATEWAY_COMPRESSION_MODEL", "").strip(),
+        compression_base_url=os.getenv("AI_GATEWAY_COMPRESSION_BASE_URL", "").strip(),
+        compression_api_key=os.getenv("AI_GATEWAY_COMPRESSION_API_KEY", "").strip(),
     )

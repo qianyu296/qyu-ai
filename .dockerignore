@@ -1,0 +1,13 @@
+.git
+.gitignore
+*.md
+.env*
+.vscode
+.idea
+.codegraph
+.claude
+node_modules
+__pycache__
+.pytest_cache
+*.log
+logs

@@ -1,0 +1,133 @@
+version: '3.8'
+
+services:
+  # ---- MySQL ----
+  mysql:
+    image: mysql:8.0
+    container_name: qyu-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-123456}
+      MYSQL_DATABASE: my_open_gpt
+      MYSQL_CHARSET: utf8mb4
+      MYSQL_COLLATION: utf8mb4_unicode_ci
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./mysql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:-123456}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - qyu-net
+
+  # ---- Redis ----
+  redis:
+    image: redis:7-alpine
+    container_name: qyu-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - qyu-net
+
+  # ---- Qdrant ----
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: qyu-qdrant
+    restart: unless-stopped
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - qyu-net
+
+  # ---- Java Backend ----
+  java-backend:
+    build:
+      context: ./java-backend
+      dockerfile: Dockerfile
+    container_name: qyu-java-backend
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/my_open_gpt?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai&characterEncoding=utf8
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD:-123456}
+      APP_MODEL_GATEWAY_PYTHON_BASE_URL: http://python-ai-gateway:8001
+      APP_MODEL_GATEWAY_PYTHON_API_KEY: ${GATEWAY_INTERNAL_TOKEN:-qianyu123}
+      APP_MODEL_GATEWAY_BASE_URL: ${LLM_BASE_URL:-https://www.qianyu.work}
+      APP_MODEL_GATEWAY_API_KEY: ${LLM_API_KEY:-sk-b1c61641f8303a74fd955981b984d0dfa5024fa9c21a1ad9e30ef5e8d4f7adb7}
+      SECURITY_JWT_SECRET: ${JWT_SECRET:-bXktZ3B0LWJhY2tlbmQtand0LXNlY3JldC0zMmJ5dGVzLWtleS0xMjM0NQ==}
+      JAVA_OPTS: "-Xms256m -Xmx512m"
+    ports:
+      - "8080:8080"
+    volumes:
+      - backend_storage:/app/storage
+      - backend_logs:/app/logs
+    networks:
+      - qyu-net
+
+  # ---- Python AI Gateway ----
+  python-ai-gateway:
+    build:
+      context: ./python-ai-gateway
+      dockerfile: Dockerfile
+    container_name: qyu-python-gateway
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      AI_GATEWAY_ENGINE: langchain
+      AI_GATEWAY_INTERNAL_TOKEN: ${GATEWAY_INTERNAL_TOKEN:-qianyu123}
+      AI_GATEWAY_REQUEST_TIMEOUT_SECONDS: 300
+      AI_GATEWAY_MCP_AGENT_ENABLED: "true"
+      AI_GATEWAY_MCP_CONFIG_PATH: mcp_config.json
+      AI_GATEWAY_MAX_TOOL_ROUNDS: 16
+      AI_GATEWAY_REDIS_URL: redis://redis:6379/0
+      AI_GATEWAY_REDIS_KEY_PREFIX: ai-gateway
+      AI_GATEWAY_REDIS_MEMORY_TTL_SECONDS: 86400
+    ports:
+      - "8001:8001"
+    networks:
+      - qyu-net
+
+  # ---- Vue Frontend (Nginx) ----
+  vue-frontend:
+    build:
+      context: ./vue-frontend
+      dockerfile: Dockerfile
+    container_name: qyu-frontend
+    restart: unless-stopped
+    depends_on:
+      - java-backend
+    ports:
+      - "80:80"
+    networks:
+      - qyu-net
+
+volumes:
+  mysql_data:
+  redis_data:
+  qdrant_data:
+  backend_storage:
+  backend_logs:
+
+networks:
+  qyu-net:
+    driver: bridge

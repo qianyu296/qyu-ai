@@ -52,12 +52,9 @@ const userAvatar = computed(() => {
 })
 
 const editBoxStyle = computed(() => {
-  const longestLine = editDraft.value
-    .split(/\r?\n/)
-    .reduce((max, line) => Math.max(max, Array.from(line).length), 0)
-  const width = Math.min(Math.max(longestLine + 4, 18), 48)
   return {
-    width: `min(72vw, ${width}ch)`,
+    width: 'min(32rem, calc(100vw - 4.5rem))',
+    maxWidth: '100%',
   }
 })
 
@@ -85,6 +82,13 @@ const mcpImageGeneration = computed(() => {
   }
   return value as McpImageGenerationEvent
 })
+const mcpToolCall = computed(() => {
+  const value = props.message.info?.mcp_tool_call
+  if (!value || typeof value !== 'object') {
+    return null
+  }
+  return value as { status?: string; message?: string; toolName?: string; result?: unknown; completed?: boolean; failed?: boolean; error_message?: string }
+})
 const allMcpImageRefs = computed(() => {
   const candidates: ImageRefCandidate[] = []
   collectImageRefs(mcpImageGeneration.value?.result, candidates)
@@ -102,6 +106,12 @@ const displayContent = computed(() => {
 const showMcpImageCard = computed(() => {
   return props.message.role === 'assistant' && mcpImageGeneration.value !== null
 })
+const showMcpToolCard = computed(() => {
+  return props.message.role === 'assistant' && mcpToolCall.value !== null && !showMcpImageCard.value
+})
+const isMcpToolRunning = computed(() => {
+  return mcpToolCall.value?.status === 'running'
+})
 const isMcpImageGenerating = computed(() => {
   return mcpImageGeneration.value?.status === 'generating'
 })
@@ -115,6 +125,7 @@ const showThinkingIndicator = computed(() => {
     && !props.message.content.trim()
     && !props.showKnowledgeRetrieval
     && !showMcpImageCard.value
+    && !showMcpToolCard.value
 })
 
 function formatChunkRange(source: KnowledgeContextSource) {
@@ -287,8 +298,10 @@ function closeImageCanvas() {
 
       <div class="flex justify-end">
         <div
-          class="rounded-[1.6rem] bg-[#f4f4f4] text-[15px] leading-7 text-gray-900 shadow-sm ring-1 ring-gray-200/70 dark:bg-gray-800/90 dark:text-gray-100 dark:ring-gray-700/80"
-          :class="isEditing ? 'px-4 pb-3 pt-3' : 'px-4 py-2.5'"
+          class="text-[15px] leading-7 text-gray-900 dark:text-gray-100"
+          :class="isEditing
+            ? 'rounded-[1.3rem] border border-gray-200 bg-white px-3.5 pb-3 pt-3 shadow-[0_10px_24px_rgba(15,23,42,0.08)] ring-1 ring-gray-200/70 dark:border-gray-700 dark:bg-gray-900 dark:ring-gray-700/80'
+            : 'rounded-[1.6rem] bg-[#f4f4f4] px-4 py-2.5 shadow-sm ring-1 ring-gray-200/70 dark:bg-gray-800/90 dark:ring-gray-700/80'"
           :style="isEditing ? editBoxStyle : undefined"
         >
           <div
@@ -307,27 +320,37 @@ function closeImageCanvas() {
             <textarea
               ref="editTextarea"
               v-model="editDraft"
-              class="block w-full resize-none border-0 bg-transparent p-0 text-[15px] leading-7 text-gray-900 outline-none placeholder:text-gray-400 focus:ring-0 dark:text-gray-100 dark:placeholder:text-gray-500"
+              class="block min-h-[5.5rem] w-full resize-none rounded-[1rem] border-0 bg-gray-50 px-3 py-2.5 text-[15px] leading-7 text-gray-900 outline-none ring-1 ring-inset ring-gray-200 transition focus:bg-white focus:ring-2 focus:ring-gray-900/10 dark:bg-gray-950/80 dark:text-gray-100 dark:ring-gray-700 dark:focus:bg-gray-950 dark:focus:ring-white/10"
               placeholder="修改这条消息..."
               @input="resizeEditTextarea"
               @keydown="handleEditKeydown"
             ></textarea>
-            <div class="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                class="rounded-full bg-white px-3.5 py-1.5 text-sm font-medium text-gray-800 shadow-sm ring-1 ring-gray-200 transition hover:bg-gray-50 dark:bg-gray-900 dark:text-gray-100 dark:ring-gray-700 dark:hover:bg-gray-800"
-                @click="cancelInlineEdit"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                class="rounded-full bg-gray-950 px-3.5 py-1.5 text-sm font-semibold text-white shadow-sm transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-white dark:text-gray-950 dark:hover:bg-gray-200"
-                :disabled="!editDraft.trim()"
-                @click="submitInlineEdit"
-              >
-                发送
-              </button>
+            <div class="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-2 dark:border-gray-800">
+              <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-gray-500 dark:text-gray-400">
+                <span class="inline-flex items-center rounded-full bg-gray-100 px-2 py-1 font-medium text-gray-600 dark:bg-gray-800 dark:text-gray-300">
+                  Esc 取消
+                </span>
+                <span class="inline-flex items-center rounded-full bg-gray-100 px-2 py-1 font-medium text-gray-600 dark:bg-gray-800 dark:text-gray-300">
+                  Ctrl/Cmd + Enter 保存
+                </span>
+              </div>
+              <div class="ml-auto flex items-center gap-2">
+                <button
+                  type="button"
+                  class="inline-flex h-9 items-center justify-center whitespace-nowrap rounded-full bg-white px-4 text-[13px] font-medium text-gray-700 shadow-sm ring-1 ring-gray-200 transition hover:bg-gray-50 hover:text-gray-900 dark:bg-gray-900 dark:text-gray-200 dark:ring-gray-700 dark:hover:bg-gray-800 dark:hover:text-gray-100"
+                  @click="cancelInlineEdit"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex h-9 items-center justify-center whitespace-nowrap rounded-full bg-gray-950 px-4 text-[13px] font-semibold text-white shadow-sm transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-white dark:text-gray-950 dark:hover:bg-gray-200"
+                  :disabled="!editDraft.trim()"
+                  @click="submitInlineEdit"
+                >
+                  保存
+                </button>
+              </div>
             </div>
           </div>
           <template v-else>
@@ -501,6 +524,36 @@ function closeImageCanvas() {
                 打开画布
               </span>
             </button>
+          </div>
+        </div>
+
+        <div
+          v-if="showMcpToolCard"
+          class="mb-3 overflow-hidden rounded-xl ring-1 ring-gray-200 dark:ring-gray-700"
+        >
+          <div
+            class="flex items-center gap-3 px-4 py-3"
+            :class="isMcpToolRunning ? 'bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-300' : mcpToolCall?.failed ? 'bg-red-50 text-red-600 dark:bg-red-950/40 dark:text-red-300' : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-300'"
+          >
+            <span v-if="isMcpToolRunning" class="relative flex h-5 w-5 items-center justify-center">
+              <span class="absolute h-5 w-5 rounded-full border-2 border-current opacity-20"></span>
+              <span class="absolute h-5 w-5 animate-spin rounded-full border-2 border-transparent border-t-current"></span>
+            </span>
+            <svg v-else-if="mcpToolCall?.failed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="h-5 w-5">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
+            </svg>
+            <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="h-5 w-5">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M20 6 9 17l-5-5" />
+            </svg>
+
+            <div class="min-w-0 flex-1">
+              <p class="font-medium leading-6">
+                {{ isMcpToolRunning ? '正在调用 MCP 工具' : mcpToolCall?.failed ? '工具调用失败' : '工具调用完成' }}
+              </p>
+              <p class="mt-0.5 line-clamp-2 text-xs leading-5 text-gray-500 dark:text-gray-400">
+                {{ mcpToolCall?.message || mcpToolCall?.toolName || 'MCP 工具调用中' }}
+              </p>
+            </div>
           </div>
         </div>
 

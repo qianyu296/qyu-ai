@@ -266,6 +266,7 @@ async function handleDelete(chatId: string) {
     await chatApi.delete(chatId)
     chatStore.removeChatFromList(chatId)
     if (router.currentRoute.value.name === 'Chat' && router.currentRoute.value.params.chatId === chatId) {
+      chatStore.setCurrentChat(null)
       await router.push('/')
     }
   } catch (error) {

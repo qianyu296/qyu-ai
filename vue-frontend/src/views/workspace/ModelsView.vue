@@ -4,7 +4,6 @@ import { modelApi } from '@/api/models'
 import { openaiApi, type OpenAiUpstreamItem } from '@/api/openai'
 import WorkspaceTopNav from '@/components/layout/WorkspaceTopNav.vue'
 import { useDialog } from '@/composables/useDialog'
-import { useRedirectNavigation } from '@/composables/useRedirectNavigation'
 import type { ApiError, CreateModelAdminRequest, Model, ModelAdminDetail, ModelAdminListItem } from '@/types'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -80,7 +79,6 @@ const props = withDefaults(defineProps<{
   embedded: false,
 })
 
-const { pushWithCurrentRedirect, replaceWithCurrentRedirect } = useRedirectNavigation('/')
 const { t, locale } = useI18n()
 const { confirm } = useDialog()
 
@@ -137,10 +135,12 @@ function createEmptyForm(): ModelFormState {
 }
 
 const form = ref<ModelFormState>(createEmptyForm())
+const isFormModalOpen = ref(false)
+const formMode = ref<'create' | 'edit'>('create')
+const formModelId = ref('')
 
-const isEditorRoute = computed(() => props.mode === 'create' || props.mode === 'edit')
-const isCreateMode = computed(() => props.mode === 'create')
-const isEditMode = computed(() => props.mode === 'edit')
+const isCreateMode = computed(() => formMode.value === 'create')
+const isEditMode = computed(() => formMode.value === 'edit')
 const hasTags = computed(() => tags.value.length > 0)
 const activeModelCount = computed(() => models.value.filter((model) => model.isActive).length)
 const inactiveModelCount = computed(() => Math.max(models.value.length - activeModelCount.value, 0))
@@ -167,11 +167,6 @@ const activeUpstreams = computed(() => upstreams.value.filter((item) => item.ena
 const selectedUpstream = computed(() => (
   activeUpstreams.value.find((item) => item.id === selectedUpstreamId.value) ?? null
 ))
-const modelListPath = computed(() => props.embedded ? '/admin/settings/models' : '/workspace/models')
-const modelCreatePath = computed(() => props.embedded ? '/admin/settings/models/create' : '/workspace/models/create')
-const getModelEditPath = (modelId: string) => (
-  props.embedded ? `/admin/settings/models/edit/${modelId}` : `/workspace/models/edit/${modelId}`
-)
 const reasoningEffortOptions = computed<Array<{ label: string, value: ReasoningEffort }>>(() => [
   { label: t('models.reasoning.off'), value: '' },
   { label: t('models.reasoning.low'), value: 'low' },
@@ -185,24 +180,14 @@ const endpointModeOptions = computed<Array<{ label: string, value: ModelEndpoint
   { label: t('models.endpointModes.custom'), value: 'custom' },
 ])
 
-const baseModelOptions = computed(() => [
-  { label: t('common.none'), value: '' },
-  ...baseModels.value.map((baseModel) => ({
-    label: `${baseModel.name} (${baseModel.id})`,
-    value: baseModel.id,
-  })),
-])
-
 function getErrorMessage(error: unknown) {
   if (typeof error === 'object' && error !== null && 'detail' in error) {
     const detail = (error as ApiError).detail
     return Array.isArray(detail) ? detail.map((item) => item.msg).join('，') : detail
   }
-
   if (error instanceof Error) {
     return error.message
   }
-
   return t('common.actionFailed')
 }
 
@@ -210,7 +195,6 @@ function getRemoteErrorMessage(error: unknown) {
   if (error instanceof TypeError) {
     return t('models.messages.remoteFetchNetworkError')
   }
-
   return getErrorMessage(error)
 }
 
@@ -222,7 +206,6 @@ function formatTimestamp(timestamp?: number | null) {
   if (!timestamp) {
     return '—'
   }
-
   return new Intl.DateTimeFormat(locale.value === 'zh-CN' ? 'zh-CN' : 'en-US', {
     year: 'numeric',
     month: '2-digit',
@@ -230,10 +213,6 @@ function formatTimestamp(timestamp?: number | null) {
     hour: '2-digit',
     minute: '2-digit',
   }).format(timestamp)
-}
-
-function hasTimestamp(timestamp?: number | null) {
-  return Boolean(timestamp)
 }
 
 function getModelInitials(model: ModelAdminListItem) {
@@ -257,11 +236,9 @@ function normalizeTags(value: unknown) {
   if (Array.isArray(value)) {
     return value.map((item) => String(item)).filter(Boolean).join(', ')
   }
-
   if (typeof value === 'string') {
     return value
   }
-
   return ''
 }
 
@@ -269,17 +246,10 @@ function resolvePreferredStringKey<T extends string>(record: JsonObject, keys: T
   for (const key of keys) {
     const value = record[key]
     if (typeof value === 'string' && value.trim()) {
-      return {
-        key,
-        value,
-      }
+      return { key, value }
     }
   }
-
-  return {
-    key: fallback,
-    value: '',
-  }
+  return { key: fallback, value: '' }
 }
 
 function parseJsonObject(value: string, fieldLabel: string) {
@@ -287,12 +257,10 @@ function parseJsonObject(value: string, fieldLabel: string) {
   if (!trimmed) {
     return {}
   }
-
   const parsed = JSON.parse(trimmed)
   if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') {
     throw new Error(t('models.messages.invalidJsonObject', { field: fieldLabel }))
   }
-
   return parsed as JsonObject
 }
 
@@ -301,12 +269,10 @@ function parseJsonArray(value: string, fieldLabel: string) {
   if (!trimmed) {
     return []
   }
-
   const parsed = JSON.parse(trimmed)
   if (!Array.isArray(parsed)) {
     throw new Error(t('models.messages.invalidJsonArray', { field: fieldLabel }))
   }
-
   return parsed as unknown[]
 }
 
@@ -331,7 +297,6 @@ function extractReasoningEffort(params: JsonObject, meta: JsonObject): Reasoning
   if (typeof value !== 'string') {
     return ''
   }
-
   const normalized = value.trim().toLowerCase()
   if (normalized === 'minimal') {
     return ''
@@ -345,7 +310,6 @@ function resolveEndpointMode(endpoint: unknown): ModelEndpointMode {
   if (typeof endpoint !== 'string' || !endpoint.trim()) {
     return 'chat'
   }
-
   const normalized = endpoint.trim().toLowerCase()
   if (normalized === '/v1/responses' || normalized === '/responses') {
     return 'responses'
@@ -372,12 +336,10 @@ function assignNumericParam(params: JsonObject, key: string, rawValue: string) {
   if (!trimmed) {
     return
   }
-
   const parsed = Number.parseInt(trimmed, 10)
   if (!Number.isFinite(parsed) || parsed <= 0) {
     throw new Error(t('models.messages.invalidPositiveInteger', { field: key }))
   }
-
   params[key] = parsed
 }
 
@@ -434,7 +396,6 @@ function deriveProvider(baseUrl: string, rawItem: JsonObject) {
   if (typeof ownedBy === 'string' && ownedBy.trim()) {
     return ownedBy.trim()
   }
-
   try {
     const hostname = new URL(baseUrl).hostname.replace(/^www\./, '')
     return hostname || 'openai'
@@ -447,7 +408,6 @@ function normalizeUpstreams(items?: OpenAiUpstreamItem[] | null) {
   if (!items?.length) {
     return []
   }
-
   return items.filter((item) => !!item.baseUrl && !!item.apiKey)
 }
 
@@ -473,16 +433,13 @@ function mapRemoteModelCandidate(rawItem: JsonObject, baseUrl: string, upstreamI
   if (!upstreamModelId) {
     return null
   }
-
   const meta = rawItem.meta && typeof rawItem.meta === 'object' && !Array.isArray(rawItem.meta)
     ? { ...(rawItem.meta as JsonObject) }
     : {}
-
   const id = upstreamId ? `${upstreamId}/${upstreamModelId}` : upstreamModelId
   const name = typeof rawItem.name === 'string' && rawItem.name.trim() ? rawItem.name.trim() : upstreamModelId
   const description = typeof meta.description === 'string' ? meta.description : ''
   const profileImageUrl = typeof meta.profile_image_url === 'string' ? meta.profile_image_url : ''
-
   return {
     id,
     upstreamModelId,
@@ -495,45 +452,34 @@ function mapRemoteModelCandidate(rawItem: JsonObject, baseUrl: string, upstreamI
   }
 }
 
-async function closeEditor() {
+function closeFormModal() {
+  isFormModalOpen.value = false
   currentModelDetail.value = null
   resetForm()
   resetRemoteFetcher()
-  await replaceWithCurrentRedirect(modelListPath.value)
 }
 
-async function handleCreate() {
-  if (isCreateMode.value) {
-    await closeEditor()
-    return
-  }
-
+function openCreateModal() {
+  formMode.value = 'create'
+  formModelId.value = ''
   currentModelDetail.value = null
   resetForm()
   resetRemoteFetcher()
-  await pushWithCurrentRedirect(modelCreatePath.value)
+  isFormModalOpen.value = true
 }
 
-async function syncEditorState() {
-  if (isCreateMode.value) {
-    currentModelDetail.value = null
-    resetForm()
-    resetRemoteFetcher()
-    return
-  }
-
-  if (!isEditMode.value || !props.modelId) {
-    return
-  }
-
+async function openEditModal(modelId: string) {
+  formMode.value = 'edit'
+  formModelId.value = modelId
+  isFormModalOpen.value = true
   isLoadingEditor.value = true
   try {
-    const model = await modelApi.getById(props.modelId)
+    const model = await modelApi.getById(modelId)
     currentModelDetail.value = model
     fillForm(model)
   } catch (error) {
     toast.error(getErrorMessage(error))
-    await replaceWithCurrentRedirect(modelListPath.value)
+    closeFormModal()
   } finally {
     isLoadingEditor.value = false
   }
@@ -570,7 +516,6 @@ async function loadTags() {
 async function loadModels() {
   isLoading.value = true
   loadError.value = ''
-
   try {
     const list = await modelApi.list({
       query: searchQuery.value.trim() || undefined,
@@ -578,7 +523,6 @@ async function loadModels() {
       tag: selectedTag.value || undefined,
       page: currentPage.value,
     })
-
     models.value = list
     hasNextPage.value = list.length >= PAGE_SIZE
     updateRemoteModelAddedState()
@@ -595,65 +539,37 @@ function buildPayload(): CreateModelAdminRequest {
   const meta = parseJsonObject(form.value.metaText, t('models.fields.meta'))
   const params = parseJsonObject(form.value.paramsText, t('models.fields.params'))
   const accessGrants = parseJsonArray(form.value.accessGrantsText, t('models.fields.accessGrants'))
-
   const description = form.value.description.trim()
   const profileImageUrl = form.value.profileImageUrl.trim()
-  const tagsList = form.value.tagsText
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean)
+  const tagsList = form.value.tagsText.split(',').map((item) => item.trim()).filter(Boolean)
 
-  if (description) {
-    meta.description = description
-  } else {
-    delete meta.description
-  }
-
-  if (profileImageUrl) {
-    meta.profile_image_url = profileImageUrl
-  } else {
-    delete meta.profile_image_url
-  }
-
-  if (tagsList.length) {
-    meta.tags = tagsList
-  } else {
-    delete meta.tags
-  }
+  if (description) { meta.description = description } else { delete meta.description }
+  if (profileImageUrl) { meta.profile_image_url = profileImageUrl } else { delete meta.profile_image_url }
+  if (tagsList.length) { meta.tags = tagsList } else { delete meta.tags }
 
   delete params.endpoint
   const endpoint = resolveEndpointValue(form.value.endpointMode, form.value.endpoint)
-  if (endpoint) {
-    params.endpoint = endpoint
-  }
+  if (endpoint) { params.endpoint = endpoint }
 
   delete params.baseUrl
   delete params.base_url
-  if (form.value.baseUrl.trim()) {
-    params[form.value.baseUrlParamKey] = form.value.baseUrl.trim()
-  }
+  if (form.value.baseUrl.trim()) { params[form.value.baseUrlParamKey] = form.value.baseUrl.trim() }
 
   delete params.apiKey
   delete params.api_key
-  if (form.value.apiKey.trim()) {
-    params[form.value.apiKeyParamKey] = form.value.apiKey.trim()
-  }
+  if (form.value.apiKey.trim()) { params[form.value.apiKeyParamKey] = form.value.apiKey.trim() }
 
   delete params.upstream_id
   delete params.upstreamId
   const upstreamId = form.value.upstreamId.trim() || selectedUpstreamId.value.trim()
-  if (upstreamId) {
-    params.upstream_id = upstreamId
-  }
+  if (upstreamId) { params.upstream_id = upstreamId }
 
   assignNumericParam(params, 'context_window', form.value.contextWindow)
   assignNumericParam(params, 'max_context_tokens', form.value.maxContextTokens)
   assignNumericParam(params, 'max_tokens', form.value.maxTokens)
   delete params.reasoning_effort
   delete meta.reasoning_effort
-  if (form.value.reasoningEffort) {
-    params.reasoning_effort = form.value.reasoningEffort
-  }
+  if (form.value.reasoningEffort) { params.reasoning_effort = form.value.reasoningEffort }
 
   return {
     id: form.value.id.trim(),
@@ -674,33 +590,27 @@ async function fetchRemoteModels() {
   if (!canFetchRemoteModels.value) {
     return
   }
-
   isFetchingRemoteModels.value = true
   remoteFetchError.value = ''
   remoteModels.value = []
   selectedRemoteModelIds.value = []
-
   try {
-    const selectedUpstream = activeUpstreams.value.find((item) => item.id === selectedUpstreamId.value)
-    if (!selectedUpstream) {
+    const upstream = activeUpstreams.value.find((item) => item.id === selectedUpstreamId.value)
+    if (!upstream) {
       remoteFetchError.value = t('models.messages.selectUpstreamFirst')
       return
     }
-
-    const payload = await openaiApi.getModelsByUpstreamId(selectedUpstream.id)
+    const payload = await openaiApi.getModelsByUpstreamId(upstream.id)
     const data = Array.isArray(payload.data) ? payload.data : []
-
     remoteModels.value = data
       .filter((item): item is JsonObject => !!item && typeof item === 'object' && !Array.isArray(item))
-      .map((item) => mapRemoteModelCandidate(item, selectedUpstream.baseUrl, selectedUpstream.id))
+      .map((item) => mapRemoteModelCandidate(item, upstream.baseUrl, upstream.id))
       .filter((item): item is RemoteModelCandidate => item !== null)
     updateRemoteModelAddedState()
-
     if (!remoteModels.value.length) {
       remoteFetchError.value = t('models.remoteEmptyDescription')
       return
     }
-
     toast.success(t('models.messages.remoteModelsFetched', { count: remoteModels.value.length }))
   } catch (error) {
     remoteFetchError.value = getRemoteErrorMessage(error)
@@ -711,11 +621,7 @@ async function fetchRemoteModels() {
 
 function toggleRemoteSelection(id: string) {
   const selectedIds = new Set(selectedRemoteModelIds.value)
-  if (selectedIds.has(id)) {
-    selectedIds.delete(id)
-  } else {
-    selectedIds.add(id)
-  }
+  if (selectedIds.has(id)) { selectedIds.delete(id) } else { selectedIds.add(id) }
   selectedRemoteModelIds.value = Array.from(selectedIds)
 }
 
@@ -724,41 +630,27 @@ function toggleSelectAllRemoteModels() {
     selectedRemoteModelIds.value = []
     return
   }
-
   selectedRemoteModelIds.value = selectableRemoteModels.value.map((model) => model.id)
 }
 
 function buildCreatePayloadFromRemoteModel(model: RemoteModelCandidate): CreateModelAdminRequest {
   const meta: JsonObject = { ...model.rawMeta }
-  const params: JsonObject = {
-    endpoint: resolveEndpointValue(form.value.endpointMode, form.value.endpoint),
-  }
+  const upstream = selectedUpstream.value
   const upstreamId = selectedUpstreamId.value.trim()
+  const params: JsonObject = { endpoint: '/v1/chat/completions' }
 
-  if (upstreamId) {
-    params.upstream_id = upstreamId
-  }
+  if (upstreamId) { params.upstream_id = upstreamId }
   params.model = model.upstreamModelId
-
-  assignNumericParam(params, 'context_window', form.value.contextWindow)
-  assignNumericParam(params, 'max_context_tokens', form.value.maxContextTokens)
-  assignNumericParam(params, 'max_tokens', form.value.maxTokens)
-  if (form.value.reasoningEffort) {
-    params.reasoning_effort = form.value.reasoningEffort
-  }
-
-  if (model.description) {
-    meta.description = model.description
-  }
-
-  if (model.profileImageUrl) {
-    meta.profile_image_url = model.profileImageUrl
-  }
+  if (upstream?.baseUrl) { params.base_url = upstream.baseUrl }
+  if (upstream?.apiKey) { params.api_key = upstream.apiKey }
+  if (model.description) { meta.description = model.description }
+  if (model.profileImageUrl) { meta.profile_image_url = model.profileImageUrl }
 
   return {
     id: model.id,
     name: model.name,
     provider: model.provider || 'openai',
+    upstreamId: upstreamId || null,
     baseModelId: model.upstreamModelId,
     description: model.description || null,
     profileImageUrl: model.profileImageUrl || null,
@@ -774,27 +666,18 @@ async function addSelectedRemoteModels() {
     toast.error(t('models.messages.selectRemoteModelsFirst'))
     return
   }
-
   isAddingRemoteModels.value = true
-
   try {
     const results = await Promise.allSettled(
       selectedRemoteModels.value.map((model) => modelApi.create(buildCreatePayloadFromRemoteModel(model)))
     )
-
     const successCount = results.filter((result) => result.status === 'fulfilled').length
     const failedResult = results.find((result) => result.status === 'rejected')
-
     await Promise.all([loadModels(), loadTags()])
-
     if (successCount > 0) {
       toast.success(t('models.messages.modelsAdded', { count: successCount }))
-      if (!failedResult) {
-        await replaceWithCurrentRedirect(modelListPath.value)
-        return
-      }
+      if (!failedResult) { resetRemoteFetcher(); return }
     }
-
     if (failedResult && failedResult.status === 'rejected') {
       toast.error(getErrorMessage(failedResult.reason))
     }
@@ -805,16 +688,12 @@ async function addSelectedRemoteModels() {
 
 async function handleSubmit() {
   isSaving.value = true
-
   try {
     const payload = buildPayload()
-    currentModelDetail.value = isCreateMode.value
-      ? await modelApi.create(payload)
-      : await modelApi.update(payload)
+    if (isCreateMode.value) { await modelApi.create(payload) } else { await modelApi.update(payload) }
     toast.success(t(isCreateMode.value ? 'models.messages.created' : 'models.messages.updated'))
-
     await Promise.all([loadModels(), loadTags()])
-    await replaceWithCurrentRedirect(modelListPath.value)
+    closeFormModal()
   } catch (error) {
     toast.error(getErrorMessage(error))
   } finally {
@@ -841,26 +720,12 @@ async function handleDelete(model: ModelAdminListItem) {
     cancelLabel: t('common.cancel'),
     tone: 'danger',
   })
-  if (!confirmed) {
-    return
-  }
-
+  if (!confirmed) { return }
   try {
     await modelApi.delete(model.id)
-
-    if (models.value.length === 1 && currentPage.value > 1) {
-      currentPage.value -= 1
-    } else {
-      await loadModels()
-    }
-
+    if (models.value.length === 1 && currentPage.value > 1) { currentPage.value -= 1 } else { await loadModels() }
     await loadTags()
-
-    if (props.modelId === model.id) {
-      currentModelDetail.value = null
-      await replaceWithCurrentRedirect(modelListPath.value)
-    }
-
+    if (formModelId.value === model.id) { closeFormModal() }
     toast.success(t('models.messages.deleted'))
   } catch (error) {
     toast.error(getErrorMessage(error))
@@ -868,81 +733,42 @@ async function handleDelete(model: ModelAdminListItem) {
 }
 
 async function handleResetEditor() {
-  await syncEditorState()
+  if (isEditMode.value && formModelId.value) { await openEditModal(formModelId.value) } else { resetForm() }
 }
 
 async function handleRefresh() {
   await Promise.all([loadModels(), loadTags()])
-  if (isEditMode.value) {
-    await syncEditorState()
-  }
 }
 
-function setViewOption(value: string) {
-  selectedViewOption.value = value
-}
-
-function setTag(value: string) {
-  selectedTag.value = value
-}
+function setViewOption(value: string) { selectedViewOption.value = value }
+function setTag(value: string) { selectedTag.value = value }
 
 function selectUpstream(id: string) {
   selectedUpstreamId.value = id
-  if (isEditorRoute.value) {
-    form.value.upstreamId = id
-  }
+  if (isFormModalOpen.value) { form.value.upstreamId = id }
   isUpstreamSelectorOpen.value = false
 }
 
 watch(
-  [() => props.mode, () => props.modelId],
-  () => {
-    void syncEditorState()
-  },
-  { immediate: true }
-)
-
-watch(
-  [isCreateMode, selectedUpstreamId],
-  ([createMode, upstreamId], [previousCreateMode, previousUpstreamId]) => {
-    if (!createMode || !upstreamId) {
-      return
-    }
-
-    if (createMode === previousCreateMode && upstreamId === previousUpstreamId) {
-      return
-    }
-
+  [isFormModalOpen, isCreateMode, selectedUpstreamId],
+  ([open, createMode, upstreamId], [prevOpen, prevCreateMode, prevUpstreamId]) => {
+    if (!open || !createMode || !upstreamId) { return }
+    if (createMode === prevCreateMode && upstreamId === prevUpstreamId && open === prevOpen) { return }
     void fetchRemoteModels()
   }
 )
 
 watch([selectedViewOption, selectedTag], () => {
-  if (currentPage.value !== 1) {
-    currentPage.value = 1
-    return
-  }
-
+  if (currentPage.value !== 1) { currentPage.value = 1; return }
   void loadModels()
 })
 
-watch(currentPage, () => {
-  void loadModels()
-})
+watch(currentPage, () => { void loadModels() })
 
 watch(searchQuery, () => {
-  if (searchTimer) {
-    window.clearTimeout(searchTimer)
-  }
-
-  if (currentPage.value !== 1) {
-    currentPage.value = 1
-    return
-  }
-
-  searchTimer = window.setTimeout(() => {
-    void loadModels()
-  }, 250)
+  if (searchTimer) { window.clearTimeout(searchTimer) }
+  if (currentPage.value !== 1) { currentPage.value = 1; return }
+  searchTimer = window.setTimeout(() => { void loadModels() }, 250)
 })
 
 onMounted(async () => {
@@ -950,9 +776,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
-  if (searchTimer) {
-    window.clearTimeout(searchTimer)
-  }
+  if (searchTimer) { window.clearTimeout(searchTimer) }
 })
 </script>
 
@@ -960,878 +784,217 @@ onBeforeUnmount(() => {
   <div class="flex h-full w-full flex-col">
     <WorkspaceTopNav v-if="!embedded" />
 
-    <div class="mx-auto flex w-full max-w-7xl flex-col gap-4 px-3 py-4 md:px-5">
-      <section class="overflow-hidden rounded-[28px] border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-950">
-        <div class="flex flex-col gap-5 border-b border-gray-100 px-5 py-5 dark:border-gray-850 md:flex-row md:items-start md:justify-between">
-          <div class="min-w-0">
-            <div class="inline-flex items-center gap-2 rounded-full border border-blue-100 bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700 dark:border-blue-900/70 dark:bg-blue-950/40 dark:text-blue-200">
-              <span class="h-1.5 w-1.5 rounded-full bg-blue-500"></span>
-              {{ t('models.registryLabel') }}
-            </div>
-            <div class="mt-3 flex flex-wrap items-end gap-x-3 gap-y-1">
-              <h1 class="text-2xl font-semibold tracking-tight text-gray-950 dark:text-gray-50">{{ t('models.title') }}</h1>
-              <span class="pb-1 text-sm text-gray-500 dark:text-gray-400">
-                {{ t('models.recordCount', { count: models.length }) }}
-              </span>
-            </div>
-            <p class="mt-2 max-w-2xl text-sm leading-6 text-gray-500 dark:text-gray-400">
-              {{ t('models.editorDescription') }}
-            </p>
-          </div>
-
-          <div class="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:justify-end">
-            <button
-              type="button"
-              class="inline-flex min-h-10 items-center justify-center gap-2 rounded-2xl border border-gray-200 bg-white px-4 py-2 text-sm font-medium text-gray-700 shadow-sm transition hover:border-gray-300 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-100 dark:hover:bg-gray-850"
-              @click="handleRefresh"
-            >
-              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4">
-                <path d="M16.25 10a6.25 6.25 0 1 1-1.83-4.42M16.25 4.25v4h-4" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-              {{ t('common.refresh') }}
-            </button>
-            <button
-              type="button"
-              class="inline-flex min-h-10 items-center justify-center gap-2 rounded-2xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm shadow-blue-600/20 transition hover:bg-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 dark:bg-blue-500 dark:hover:bg-blue-400"
-              @click="handleCreate"
-            >
-              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" class="h-4 w-4">
-                <path d="M10 4.25v11.5M4.25 10h11.5" stroke-linecap="round" />
-              </svg>
-              {{ isCreateMode ? t('common.collapse') : t('models.addModels') }}
-            </button>
-          </div>
+    <div class="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 md:px-6">
+      <!-- Page Header -->
+      <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 class="text-xl font-semibold text-gray-900 dark:text-gray-50">{{ t('models.title') }}</h1>
+          <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+            {{ t('models.recordCount', { count: models.length }) }} · {{ activeModelCount }} {{ t('common.enabled') }}
+          </p>
         </div>
-
-        <div class="grid gap-3 border-b border-gray-100 px-5 py-4 dark:border-gray-850 md:grid-cols-3">
-          <div class="rounded-2xl border border-gray-100 bg-gray-50/80 px-4 py-3 dark:border-gray-800 dark:bg-gray-900/60">
-            <div class="text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">{{ t('models.enabledCountLabel') }}</div>
-            <div class="mt-1 flex items-end gap-2">
-              <span class="text-2xl font-semibold text-gray-950 dark:text-gray-50">{{ activeModelCount }}</span>
-              <span class="pb-1 text-xs text-emerald-600 dark:text-emerald-300">{{ t('common.enabled') }}</span>
-            </div>
-          </div>
-          <div class="rounded-2xl border border-gray-100 bg-gray-50/80 px-4 py-3 dark:border-gray-800 dark:bg-gray-900/60">
-            <div class="text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">{{ t('models.disabledCountLabel') }}</div>
-            <div class="mt-1 flex items-end gap-2">
-              <span class="text-2xl font-semibold text-gray-950 dark:text-gray-50">{{ inactiveModelCount }}</span>
-              <span class="pb-1 text-xs text-gray-500 dark:text-gray-400">{{ t('common.disabled') }}</span>
-            </div>
-          </div>
-          <div class="rounded-2xl border border-gray-100 bg-gray-50/80 px-4 py-3 dark:border-gray-800 dark:bg-gray-900/60">
-            <div class="text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">{{ t('models.providerCountLabel') }}</div>
-            <div class="mt-1 flex items-end gap-2">
-              <span class="text-2xl font-semibold text-gray-950 dark:text-gray-50">{{ providerCount }}</span>
-              <span class="pb-1 text-xs text-gray-500 dark:text-gray-400">{{ t('models.fields.provider') }}</span>
-            </div>
-          </div>
+        <div class="flex gap-2">
+          <button
+            type="button"
+            class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-600 transition hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 dark:hover:bg-gray-800"
+            @click="handleRefresh"
+          >
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4">
+              <path d="M16.25 10a6.25 6.25 0 1 1-1.83-4.42M16.25 4.25v4h-4" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            {{ t('common.refresh') }}
+          </button>
+          <button
+            type="button"
+            class="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-medium text-white transition hover:bg-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500"
+            @click="openCreateModal"
+          >
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" class="h-4 w-4">
+              <path d="M10 4.25v11.5M4.25 10h11.5" stroke-linecap="round" />
+            </svg>
+            {{ t('models.addModels') }}
+          </button>
         </div>
+      </div>
 
-        <div class="grid gap-3 px-5 py-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center">
-          <div class="flex min-h-11 items-center rounded-2xl border border-gray-200 bg-gray-50 px-3.5 transition focus-within:border-blue-300 focus-within:bg-white focus-within:ring-4 focus-within:ring-blue-500/10 dark:border-gray-800 dark:bg-gray-900 dark:focus-within:border-blue-700 dark:focus-within:bg-gray-950">
-            <div class="mr-3 self-center text-gray-400">
-            <svg viewBox="0 0 20 20" fill="none" class="h-3.5 w-3.5" stroke="currentColor" stroke-width="1.75">
+      <!-- Toolbar: Search + Filters + Tags -->
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div class="flex items-center gap-2">
+          <div class="relative">
+            <svg viewBox="0 0 20 20" fill="none" class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" stroke="currentColor" stroke-width="1.75">
               <circle cx="9" cy="9" r="5.5" />
               <path d="m13.5 13.5 4 4" stroke-linecap="round" />
             </svg>
+            <input
+              v-model="searchQuery"
+              class="h-9 w-56 rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 outline-none transition focus:border-blue-400 focus:ring-1 focus:ring-blue-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:focus:border-blue-500 dark:focus:ring-blue-500"
+              :placeholder="t('models.searchPlaceholder')"
+            />
           </div>
-          <input
-            v-model="searchQuery"
-            class="w-full bg-transparent py-2 text-sm text-gray-900 outline-none placeholder:text-gray-400 dark:text-gray-100"
-            :placeholder="t('models.searchPlaceholder')"
-          />
-          <button
-            v-if="searchQuery"
-            type="button"
-            class="rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-800 dark:hover:text-gray-200"
-            @click="searchQuery = ''"
-          >
-            <svg viewBox="0 0 20 20" fill="none" class="h-3 w-3" stroke="currentColor" stroke-width="2">
-              <path d="M5 5l10 10M15 5 5 15" stroke-linecap="round" />
-            </svg>
-          </button>
-          </div>
-
-          <div class="flex overflow-x-auto rounded-2xl border border-gray-200 bg-gray-50 p-1 scrollbar-none dark:border-gray-800 dark:bg-gray-900">
-            <div class="flex gap-1 whitespace-nowrap text-sm">
+          <div class="flex rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900">
             <button
+              v-for="opt in [
+                { value: '', label: t('common.all') },
+                { value: 'active', label: t('common.enabled') },
+                { value: 'inactive', label: t('common.disabled') },
+              ]"
+              :key="opt.value"
               type="button"
-              class="min-h-9 rounded-xl px-3 py-1.5 font-medium transition"
-              :class="selectedViewOption === ''
-                ? 'bg-white text-blue-700 shadow-sm ring-1 ring-gray-200 dark:bg-gray-950 dark:text-blue-200 dark:ring-gray-800'
-                : 'text-gray-500 hover:bg-white/70 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-950 dark:hover:text-white'"
-              @click="setViewOption('')"
+              class="px-3 py-1.5 text-xs font-medium transition first:rounded-l-lg last:rounded-r-lg"
+              :class="selectedViewOption === opt.value
+                ? 'bg-gray-100 text-gray-900 dark:bg-gray-800 dark:text-gray-100'
+                : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'"
+              @click="setViewOption(opt.value)"
             >
-              {{ t('common.all') }}
-            </button>
-            <button
-              type="button"
-              class="min-h-9 rounded-xl px-3 py-1.5 font-medium transition"
-              :class="selectedViewOption === 'active'
-                ? 'bg-white text-blue-700 shadow-sm ring-1 ring-gray-200 dark:bg-gray-950 dark:text-blue-200 dark:ring-gray-800'
-                : 'text-gray-500 hover:bg-white/70 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-950 dark:hover:text-white'"
-              @click="setViewOption('active')"
-            >
-              {{ t('common.enabled') }}
-            </button>
-            <button
-              type="button"
-              class="min-h-9 rounded-xl px-3 py-1.5 font-medium transition"
-              :class="selectedViewOption === 'inactive'
-                ? 'bg-white text-blue-700 shadow-sm ring-1 ring-gray-200 dark:bg-gray-950 dark:text-blue-200 dark:ring-gray-800'
-                : 'text-gray-500 hover:bg-white/70 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-950 dark:hover:text-white'"
-              @click="setViewOption('inactive')"
-            >
-              {{ t('common.disabled') }}
-            </button>
-            </div>
-          </div>
-        </div>
-
-        <div v-if="hasTags" class="flex overflow-x-auto border-t border-gray-100 px-5 pb-4 pt-0 scrollbar-none dark:border-gray-850">
-          <div class="flex gap-1 whitespace-nowrap px-0.5 text-xs">
-            <button
-              type="button"
-              class="rounded-full px-3 py-1.5 transition"
-              :class="selectedTag === ''
-                ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-200'
-                : 'text-gray-500 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white'"
-              @click="setTag('')"
-            >
-              # {{ t('common.all') }}
-            </button>
-            <button
-              v-for="tag in tags"
-              :key="tag"
-              type="button"
-              class="rounded-full px-3 py-1.5 transition"
-              :class="selectedTag === tag
-                ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-200'
-                : 'text-gray-500 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white'"
-              @click="setTag(tag)"
-            >
-              # {{ tag }}
+              {{ opt.label }}
             </button>
           </div>
         </div>
-      </section>
-
-      <section
-        v-if="isCreateMode"
-        class="rounded-3xl border border-gray-200 bg-white p-6 shadow-sm dark:border-gray-800 dark:bg-gray-950"
-      >
-        <div class="mb-6 flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-          <div>
-            <h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100">{{ t('models.fetchConfigTitle') }}</h2>
-            <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-              {{ t('models.fetchConfigDescription') }}
-            </p>
-          </div>
+        <div v-if="hasTags" class="flex gap-1 overflow-x-auto scrollbar-none">
           <button
             type="button"
-            class="rounded-xl border border-gray-300 px-4 py-2 text-sm text-gray-700 hover:border-blue-500 hover:text-blue-600 dark:border-gray-700 dark:text-gray-200 dark:hover:border-blue-400 dark:hover:text-blue-300"
-            @click="closeEditor"
+            class="whitespace-nowrap rounded-md px-2 py-1 text-xs transition"
+            :class="selectedTag === ''
+              ? 'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-200'
+              : 'text-gray-500 hover:bg-gray-50 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-200'"
+            @click="setTag('')"
           >
-            {{ t('common.close') }}
-          </button>
-        </div>
-
-        <div class="grid gap-4 md:grid-cols-2">
-          <div class="relative">
-            <span class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.upstream') }}</span>
-            <button
-              type="button"
-              class="flex w-full items-center justify-between gap-3 rounded-2xl border border-gray-300 bg-white px-4 py-3 text-left text-sm outline-none transition hover:border-blue-300 focus:border-blue-500 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
-              @click="isUpstreamSelectorOpen = !isUpstreamSelectorOpen"
-            >
-              <span v-if="selectedUpstream" class="min-w-0">
-                <span class="flex items-center gap-2">
-                  <span class="h-2 w-2 rounded-full bg-emerald-500"></span>
-                  <span class="font-medium text-gray-950 dark:text-gray-100">{{ selectedUpstream.name }}</span>
-                </span>
-                <span class="mt-1 block truncate text-xs text-gray-500 dark:text-gray-400">
-                  {{ selectedUpstream.baseUrl }}
-                </span>
-              </span>
-              <span v-else class="text-gray-500 dark:text-gray-400">
-                {{ t('models.placeholders.selectUpstream') }}
-              </span>
-              <svg
-                viewBox="0 0 20 20"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.8"
-                class="h-4 w-4 shrink-0 text-gray-400 transition"
-                :class="isUpstreamSelectorOpen ? 'rotate-180' : ''"
-              >
-                <path d="m5 8 5 5 5-5" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-            </button>
-
-            <div
-              v-if="isUpstreamSelectorOpen"
-              class="absolute z-20 mt-2 max-h-72 w-full overflow-y-auto rounded-2xl border border-gray-200 bg-white p-2 shadow-xl shadow-gray-900/10 dark:border-gray-800 dark:bg-gray-950"
-            >
-              <button
-                v-for="item in activeUpstreams"
-                :key="item.id"
-                type="button"
-                class="flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left transition hover:bg-gray-50 dark:hover:bg-gray-900"
-                :class="selectedUpstreamId === item.id ? 'bg-blue-50 dark:bg-blue-950/30' : ''"
-                @click="selectUpstream(item.id)"
-              >
-                <span class="mt-1 h-2 w-2 rounded-full bg-emerald-500"></span>
-                <span class="min-w-0 flex-1">
-                  <span class="flex items-center gap-2">
-                    <span class="truncate text-sm font-medium text-gray-950 dark:text-gray-100">{{ item.name }}</span>
-                    <span
-                      v-if="selectedUpstreamId === item.id"
-                      class="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-medium text-blue-700 dark:bg-blue-900/50 dark:text-blue-200"
-                    >
-                      当前
-                    </span>
-                  </span>
-                  <span class="mt-1 block truncate text-xs text-gray-500 dark:text-gray-400">{{ item.baseUrl }}</span>
-                </span>
-              </button>
-
-              <div
-                v-if="!activeUpstreams.length"
-                class="rounded-xl border border-dashed border-gray-200 px-3 py-5 text-center text-xs text-gray-500 dark:border-gray-800 dark:text-gray-400"
-              >
-                暂无可用上游渠道，请先到管理员设置中新增并保存。
-              </div>
-            </div>
-            <div class="mt-2 text-xs text-gray-500 dark:text-gray-400">
-              {{ t('models.fetchConfigDescription') }}
-            </div>
-          </div>
-        </div>
-
-        <div class="mt-5 rounded-[28px] border border-blue-100 bg-blue-50/40 p-4 dark:border-blue-900/40 dark:bg-blue-950/10">
-          <div class="mb-4 flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
-            <div>
-              <div class="text-sm font-semibold text-gray-900 dark:text-gray-100">{{ t('models.fields.runtimeParams') }}</div>
-              <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t('models.hints.runtimeParams') }}</p>
-            </div>
-            <span class="rounded-full bg-white px-3 py-1 text-[11px] font-medium text-blue-700 ring-1 ring-blue-100 dark:bg-gray-950 dark:text-blue-200 dark:ring-blue-900/60">
-              {{ t('models.fields.paramsVisualMode') }}
-            </span>
-          </div>
-
-          <div class="grid gap-4 lg:grid-cols-[1.1fr_1.4fr]">
-            <div class="rounded-3xl border border-gray-200 bg-white p-4 shadow-sm dark:border-gray-800 dark:bg-gray-950">
-              <div class="mb-4">
-                <div class="mb-2 text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">{{ t('models.fields.endpointMode') }}</div>
-                <div class="grid grid-cols-3 gap-1 rounded-2xl bg-gray-100 p-1 dark:bg-gray-900">
-                  <button
-                    v-for="option in endpointModeOptions"
-                    :key="option.value"
-                    type="button"
-                    class="min-h-10 rounded-xl px-2 text-xs font-semibold transition focus:outline-none focus:ring-2 focus:ring-blue-500/25"
-                    :class="form.endpointMode === option.value
-                      ? 'bg-white text-blue-700 shadow-sm ring-1 ring-blue-100 dark:bg-gray-950 dark:text-blue-200 dark:ring-blue-900/50'
-                      : 'text-gray-500 hover:bg-white/70 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-950 dark:hover:text-white'"
-                    @click="form.endpointMode = option.value"
-                  >
-                    {{ option.label }}
-                  </button>
-                </div>
-                <p class="mt-2 text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t('models.hints.endpointMode') }}</p>
-              </div>
-
-              <div class="mb-2 text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">{{ t('models.fields.reasoningEffort') }}</div>
-              <div class="grid grid-cols-5 gap-1 rounded-2xl bg-gray-100 p-1 dark:bg-gray-900">
-                <button
-                  v-for="option in reasoningEffortOptions"
-                  :key="option.value"
-                  type="button"
-                  class="min-h-10 rounded-xl px-2 text-xs font-semibold transition focus:outline-none focus:ring-2 focus:ring-blue-500/25"
-                  :class="form.reasoningEffort === option.value
-                    ? 'bg-white text-blue-700 shadow-sm ring-1 ring-blue-100 dark:bg-gray-950 dark:text-blue-200 dark:ring-blue-900/50'
-                    : 'text-gray-500 hover:bg-white/70 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-950 dark:hover:text-white'"
-                  @click="form.reasoningEffort = option.value"
-                >
-                  {{ option.label }}
-                </button>
-              </div>
-              <p class="mt-2 text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t('models.hints.reasoningEffort') }}</p>
-            </div>
-
-            <div class="grid gap-3 sm:grid-cols-3">
-              <label class="block rounded-3xl border border-gray-200 bg-white p-4 shadow-sm transition focus-within:border-blue-300 focus-within:ring-4 focus-within:ring-blue-500/10 dark:border-gray-800 dark:bg-gray-950 dark:focus-within:border-blue-700">
-                <span class="mb-2 block text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('models.fields.contextWindow') }}</span>
-                <input
-                  v-model="form.contextWindow"
-                  inputmode="numeric"
-                  class="w-full bg-transparent text-lg font-semibold text-gray-950 outline-none placeholder:text-gray-400 dark:text-gray-100"
-                  :placeholder="t('models.placeholders.contextWindow')"
-                />
-              </label>
-
-              <label class="block rounded-3xl border border-gray-200 bg-white p-4 shadow-sm transition focus-within:border-blue-300 focus-within:ring-4 focus-within:ring-blue-500/10 dark:border-gray-800 dark:bg-gray-950 dark:focus-within:border-blue-700">
-                <span class="mb-2 block text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('models.fields.maxContextTokens') }}</span>
-                <input
-                  v-model="form.maxContextTokens"
-                  inputmode="numeric"
-                  class="w-full bg-transparent text-lg font-semibold text-gray-950 outline-none placeholder:text-gray-400 dark:text-gray-100"
-                  :placeholder="t('models.placeholders.maxContextTokens')"
-                />
-              </label>
-
-              <label class="block rounded-3xl border border-gray-200 bg-white p-4 shadow-sm transition focus-within:border-blue-300 focus-within:ring-4 focus-within:ring-blue-500/10 dark:border-gray-800 dark:bg-gray-950 dark:focus-within:border-blue-700">
-                <span class="mb-2 block text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('models.fields.maxTokens') }}</span>
-                <input
-                  v-model="form.maxTokens"
-                  inputmode="numeric"
-                  class="w-full bg-transparent text-lg font-semibold text-gray-950 outline-none placeholder:text-gray-400 dark:text-gray-100"
-                  :placeholder="t('models.placeholders.maxTokens')"
-                />
-              </label>
-
-              <label
-                v-if="form.endpointMode === 'custom'"
-                class="block rounded-3xl border border-gray-200 bg-white p-4 shadow-sm transition focus-within:border-blue-300 focus-within:ring-4 focus-within:ring-blue-500/10 dark:border-gray-800 dark:bg-gray-950 dark:focus-within:border-blue-700 sm:col-span-3"
-              >
-                <span class="mb-2 block text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('models.fields.endpoint') }}</span>
-                <input
-                  v-model="form.endpoint"
-                  class="w-full bg-transparent text-sm font-semibold text-gray-950 outline-none placeholder:text-gray-400 dark:text-gray-100"
-                  :placeholder="t('models.placeholders.endpoint')"
-                />
-              </label>
-            </div>
-          </div>
-        </div>
-
-        <div class="mt-4 flex flex-wrap gap-2">
-          <button
-            type="button"
-            class="rounded-2xl bg-blue-600 px-5 py-3 text-sm font-medium text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60"
-            :disabled="isFetchingRemoteModels || !canFetchRemoteModels"
-            @click="fetchRemoteModels"
-          >
-            {{ isFetchingRemoteModels ? t('models.fetchingRemoteModels') : t('models.fetchModelsAction') }}
+            # {{ t('common.all') }}
           </button>
           <button
+            v-for="tag in tags"
+            :key="tag"
             type="button"
-            class="rounded-2xl border border-gray-300 px-5 py-3 text-sm font-medium text-gray-700 hover:border-gray-400 disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-700 dark:text-gray-200"
-            :disabled="!canAddSelectedRemoteModels"
-            @click="addSelectedRemoteModels"
+            class="whitespace-nowrap rounded-md px-2 py-1 text-xs transition"
+            :class="selectedTag === tag
+              ? 'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-200'
+              : 'text-gray-500 hover:bg-gray-50 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-200'"
+            @click="setTag(tag)"
           >
-            {{ isAddingRemoteModels ? t('common.saving') : t('models.addSelected') }}
-          </button>
-          <button
-            type="button"
-            class="rounded-2xl border border-gray-300 px-5 py-3 text-sm font-medium text-gray-700 hover:border-gray-400 disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-700 dark:text-gray-200"
-            :disabled="!selectableRemoteModels.length"
-            @click="toggleSelectAllRemoteModels"
-          >
-            {{ areAllRemoteModelsSelected ? t('common.clear') : t('models.selectAllAvailable') }}
+            # {{ tag }}
           </button>
         </div>
+      </div>
 
-        <div
-          v-if="remoteFetchError"
-          class="mt-4 rounded-2xl bg-red-50 px-4 py-3 text-sm text-red-600 dark:bg-red-950/40 dark:text-red-300"
-        >
-          {{ remoteFetchError }}
-        </div>
-
-        <div
-          v-else-if="!remoteModels.length"
-          class="mt-6 flex flex-col items-center justify-center rounded-3xl border border-gray-200 bg-gray-50 py-14 text-center dark:border-gray-800 dark:bg-gray-900/60"
-        >
-          <div class="mb-3 text-3xl">:/</div>
-          <div class="text-lg font-medium text-gray-900 dark:text-gray-100">{{ t('models.remoteEmptyTitle') }}</div>
-          <div class="mt-1 max-w-xl text-xs text-gray-500 dark:text-gray-400">
-            {{ t('models.remoteEmptyDescription') }}
-          </div>
-        </div>
-
-        <div v-else class="mt-6 rounded-3xl border border-gray-200 dark:border-gray-800">
-          <div class="border-b border-gray-200 px-4 py-3 text-sm text-gray-500 dark:border-gray-800 dark:text-gray-400">
-            {{ t('models.remoteListTitle', { count: remoteModels.length }) }}
-          </div>
-
-          <div class="grid gap-1 p-3 lg:grid-cols-2">
-            <article
-              v-for="model in remoteModels"
-              :key="model.id"
-              class="rounded-2xl border px-3 py-3 transition"
-              :class="model.isAdded
-                ? 'border-emerald-200 bg-emerald-50/60 dark:border-emerald-900 dark:bg-emerald-950/20'
-                : selectedRemoteModelIds.includes(model.id)
-                  ? 'border-blue-300 bg-blue-50 dark:border-blue-700 dark:bg-blue-950/20'
-                  : 'border-gray-200 hover:bg-gray-50 dark:border-gray-800 dark:hover:bg-gray-900/60'"
-            >
-              <div class="flex items-start gap-3">
-                <input
-                  :checked="selectedRemoteModelIds.includes(model.id)"
-                  :disabled="model.isAdded"
-                  type="checkbox"
-                  class="mt-1 h-4 w-4"
-                  @change="toggleRemoteSelection(model.id)"
-                />
-
-                <div class="min-w-0 flex-1">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <div class="truncate font-medium text-gray-900 dark:text-gray-100">{{ model.name }}</div>
-                    <span
-                      v-if="model.isAdded"
-                      class="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"
-                    >
-                      {{ t('models.alreadyAdded') }}
-                    </span>
-                  </div>
-
-                  <div class="mt-1 truncate text-xs text-gray-500 dark:text-gray-400">{{ model.id }}</div>
-                  <div class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                    {{ t('models.fields.provider') }}: {{ model.provider }}
-                  </div>
-                  <div class="mt-2 line-clamp-2 text-xs text-gray-500 dark:text-gray-400">
-                    {{ model.description || model.id }}
-                  </div>
-                </div>
-              </div>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      <section
-        v-if="isEditMode"
-        class="rounded-3xl border border-gray-200 bg-white p-6 shadow-sm dark:border-gray-800 dark:bg-gray-950"
-      >
-        <div class="mb-6 flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-          <div>
-            <h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100">{{ t('models.editModel') }}</h2>
-            <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-              {{ t('models.editDescription') }}
-            </p>
-          </div>
-
-          <div class="flex gap-2">
-            <button
-              type="button"
-              class="rounded-xl border border-gray-300 px-4 py-2 text-sm text-gray-700 hover:border-blue-500 hover:text-blue-600 dark:border-gray-700 dark:text-gray-200 dark:hover:border-blue-400 dark:hover:text-blue-300"
-              @click="closeEditor"
-            >
-              {{ t('common.close') }}
-            </button>
-          </div>
-        </div>
-
-        <div
-          v-if="isLoadingEditor"
-          class="mb-4 rounded-2xl border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-500 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-400"
-        >
-          {{ t('models.loading') }}
-        </div>
-
-        <div v-else class="mb-5 grid gap-3 text-xs text-gray-500 dark:text-gray-400 md:grid-cols-2">
-          <div class="rounded-2xl border border-gray-200 px-4 py-3 dark:border-gray-800">
-            <div class="font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.createdAt') }}</div>
-            <div class="mt-1">{{ formatTimestamp(currentModelDetail?.createdAt) }}</div>
-          </div>
-          <div class="rounded-2xl border border-gray-200 px-4 py-3 dark:border-gray-800">
-            <div class="font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.updatedAt') }}</div>
-            <div class="mt-1">{{ formatTimestamp(currentModelDetail?.updatedAt) }}</div>
-          </div>
-        </div>
-
-        <form class="grid gap-4 md:grid-cols-2" @submit.prevent="handleSubmit">
-          <label class="block">
-            <span class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.id') }}</span>
-            <input
-              v-model="form.id"
-              disabled
-              class="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm outline-none disabled:bg-gray-100 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:disabled:bg-gray-900/60"
-            />
-          </label>
-
-          <label class="block">
-            <span class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.name') }}</span>
-            <input
-              v-model="form.name"
-              class="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
-            />
-          </label>
-
-          <label class="block">
-            <span class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.provider') }}</span>
-            <input
-              v-model="form.provider"
-              class="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
-            />
-          </label>
-
-          <label class="block">
-            <span class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.baseModel') }}</span>
-            <input
-              v-model="form.baseModelId"
-              class="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
-            />
-          </label>
-
-          <label class="flex items-center gap-3 rounded-2xl border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-700 dark:border-gray-800 dark:bg-gray-900/60 dark:text-gray-200">
-            <input v-model="form.isActive" type="checkbox" class="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500" />
-            {{ t('models.fields.enable') }}
-          </label>
-
-          <label class="block">
-            <span class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.tags') }}</span>
-            <input
-              v-model="form.tagsText"
-              class="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
-              :placeholder="t('models.placeholders.tags')"
-            />
-          </label>
-
-          <label class="block md:col-span-2">
-            <span class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('common.description') }}</span>
-            <textarea
-              v-model="form.description"
-              rows="3"
-              class="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
-            ></textarea>
-          </label>
-
-          <label class="block md:col-span-2">
-            <span class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('common.avatarUrl') }}</span>
-            <input
-              v-model="form.profileImageUrl"
-              type="url"
-              class="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
-              placeholder="https://example.com/model.png"
-            />
-          </label>
-
-          <div class="md:col-span-2 rounded-[28px] border border-blue-100 bg-blue-50/40 p-4 dark:border-blue-900/40 dark:bg-blue-950/10">
-            <div class="mb-4 flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
-              <div>
-                <div class="text-sm font-semibold text-gray-900 dark:text-gray-100">{{ t('models.fields.runtimeParams') }}</div>
-                <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t('models.hints.runtimeParams') }}</p>
-              </div>
-              <span class="rounded-full bg-white px-3 py-1 text-[11px] font-medium text-blue-700 ring-1 ring-blue-100 dark:bg-gray-950 dark:text-blue-200 dark:ring-blue-900/60">
-                {{ t('models.fields.paramsVisualMode') }}
-              </span>
-            </div>
-
-            <div class="grid gap-4 lg:grid-cols-[1.1fr_1.4fr]">
-              <div class="rounded-3xl border border-gray-200 bg-white p-4 shadow-sm dark:border-gray-800 dark:bg-gray-950">
-                <div class="mb-4">
-                  <div class="mb-2 text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">{{ t('models.fields.endpointMode') }}</div>
-                  <div class="grid grid-cols-3 gap-1 rounded-2xl bg-gray-100 p-1 dark:bg-gray-900">
-                    <button
-                      v-for="option in endpointModeOptions"
-                      :key="option.value"
-                      type="button"
-                      class="min-h-10 rounded-xl px-2 text-xs font-semibold transition focus:outline-none focus:ring-2 focus:ring-blue-500/25"
-                      :class="form.endpointMode === option.value
-                        ? 'bg-white text-blue-700 shadow-sm ring-1 ring-blue-100 dark:bg-gray-950 dark:text-blue-200 dark:ring-blue-900/50'
-                        : 'text-gray-500 hover:bg-white/70 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-950 dark:hover:text-white'"
-                      @click="form.endpointMode = option.value"
-                    >
-                      {{ option.label }}
-                    </button>
-                  </div>
-                  <p class="mt-2 text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t('models.hints.endpointMode') }}</p>
-                </div>
-
-                <div class="mb-2 text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">{{ t('models.fields.reasoningEffort') }}</div>
-                <div class="grid grid-cols-5 gap-1 rounded-2xl bg-gray-100 p-1 dark:bg-gray-900">
-                  <button
-                    v-for="option in reasoningEffortOptions"
-                    :key="option.value"
-                    type="button"
-                    class="min-h-10 rounded-xl px-2 text-xs font-semibold transition focus:outline-none focus:ring-2 focus:ring-blue-500/25"
-                    :class="form.reasoningEffort === option.value
-                      ? 'bg-white text-blue-700 shadow-sm ring-1 ring-blue-100 dark:bg-gray-950 dark:text-blue-200 dark:ring-blue-900/50'
-                      : 'text-gray-500 hover:bg-white/70 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-950 dark:hover:text-white'"
-                    @click="form.reasoningEffort = option.value"
-                  >
-                    {{ option.label }}
-                  </button>
-                </div>
-                <p class="mt-2 text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t('models.hints.reasoningEffort') }}</p>
-              </div>
-
-              <div class="grid gap-3 sm:grid-cols-3">
-                <label class="block rounded-3xl border border-gray-200 bg-white p-4 shadow-sm transition focus-within:border-blue-300 focus-within:ring-4 focus-within:ring-blue-500/10 dark:border-gray-800 dark:bg-gray-950 dark:focus-within:border-blue-700">
-                  <span class="mb-2 block text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('models.fields.contextWindow') }}</span>
-                  <input
-                    v-model="form.contextWindow"
-                    inputmode="numeric"
-                    class="w-full bg-transparent text-lg font-semibold text-gray-950 outline-none placeholder:text-gray-400 dark:text-gray-100"
-                    :placeholder="t('models.placeholders.contextWindow')"
-                  />
-                </label>
-
-                <label class="block rounded-3xl border border-gray-200 bg-white p-4 shadow-sm transition focus-within:border-blue-300 focus-within:ring-4 focus-within:ring-blue-500/10 dark:border-gray-800 dark:bg-gray-950 dark:focus-within:border-blue-700">
-                  <span class="mb-2 block text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('models.fields.maxContextTokens') }}</span>
-                  <input
-                    v-model="form.maxContextTokens"
-                    inputmode="numeric"
-                    class="w-full bg-transparent text-lg font-semibold text-gray-950 outline-none placeholder:text-gray-400 dark:text-gray-100"
-                    :placeholder="t('models.placeholders.maxContextTokens')"
-                  />
-                </label>
-
-                <label class="block rounded-3xl border border-gray-200 bg-white p-4 shadow-sm transition focus-within:border-blue-300 focus-within:ring-4 focus-within:ring-blue-500/10 dark:border-gray-800 dark:bg-gray-950 dark:focus-within:border-blue-700">
-                  <span class="mb-2 block text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('models.fields.maxTokens') }}</span>
-                  <input
-                    v-model="form.maxTokens"
-                    inputmode="numeric"
-                    class="w-full bg-transparent text-lg font-semibold text-gray-950 outline-none placeholder:text-gray-400 dark:text-gray-100"
-                    :placeholder="t('models.placeholders.maxTokens')"
-                  />
-                </label>
-
-                <label
-                  v-if="form.endpointMode === 'custom'"
-                  class="block rounded-3xl border border-gray-200 bg-white p-4 shadow-sm transition focus-within:border-blue-300 focus-within:ring-4 focus-within:ring-blue-500/10 dark:border-gray-800 dark:bg-gray-950 dark:focus-within:border-blue-700 sm:col-span-3"
-                >
-                  <span class="mb-2 block text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('models.fields.endpoint') }}</span>
-                  <input
-                    v-model="form.endpoint"
-                    class="w-full bg-transparent text-sm font-semibold text-gray-950 outline-none placeholder:text-gray-400 dark:text-gray-100"
-                    :placeholder="t('models.placeholders.endpoint')"
-                  />
-                </label>
-              </div>
-            </div>
-          </div>
-
-          <div class="md:col-span-2">
-            <div class="mb-2 text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.commonParams') }}</div>
-            <div class="grid gap-4 md:grid-cols-3">
-              <label v-if="form.endpointMode === 'custom'" class="block">
-                <span class="mb-2 block text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('models.fields.endpoint') }}</span>
-                <input
-                  v-model="form.endpoint"
-                  class="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
-                  :placeholder="t('models.placeholders.endpoint')"
-                />
-              </label>
-
-              <label class="block">
-                <span class="mb-2 block text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('models.fields.baseUrl') }}</span>
-                <input
-                  v-model="form.baseUrl"
-                  class="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
-                  :placeholder="t('models.placeholders.baseUrl')"
-                />
-              </label>
-
-              <label class="block">
-                <span class="mb-2 block text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('models.fields.apiKey') }}</span>
-                <input
-                  v-model="form.apiKey"
-                  class="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
-                  :placeholder="t('models.placeholders.apiKey')"
-                />
-              </label>
-            </div>
-          </div>
-
-          <label class="block md:col-span-2">
-            <span class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.params') }}</span>
-            <textarea
-              v-model="form.paramsText"
-              rows="8"
-              class="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 font-mono text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
-              :placeholder="t('models.placeholders.params')"
-            ></textarea>
-          </label>
-
-          <label class="block md:col-span-2">
-            <span class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.meta') }}</span>
-            <textarea
-              v-model="form.metaText"
-              rows="8"
-              class="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 font-mono text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
-              :placeholder="t('models.placeholders.meta')"
-            ></textarea>
-          </label>
-
-          <label class="block md:col-span-2">
-            <span class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.accessGrants') }}</span>
-            <textarea
-              v-model="form.accessGrantsText"
-              rows="6"
-              class="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 font-mono text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
-              :placeholder="t('models.placeholders.accessGrants')"
-            ></textarea>
-          </label>
-
-          <div class="flex justify-end gap-2 md:col-span-2">
-            <button
-              type="button"
-              class="rounded-2xl border border-gray-300 px-5 py-3 text-sm font-medium text-gray-700 hover:border-gray-400 dark:border-gray-700 dark:text-gray-200"
-              @click="handleResetEditor"
-            >
-              {{ t('common.reset') }}
-            </button>
-            <button
-              type="button"
-              class="rounded-2xl border border-gray-300 px-5 py-3 text-sm font-medium text-gray-700 hover:border-gray-400 dark:border-gray-700 dark:text-gray-200"
-              @click="closeEditor"
-            >
-              {{ t('common.close') }}
-            </button>
-            <button
-              type="submit"
-              class="rounded-2xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white shadow-sm shadow-blue-600/20 transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-blue-500 dark:hover:bg-blue-400"
-              :disabled="isSaving || !canSubmit"
-            >
-              {{ isSaving ? t('common.saving') : t('common.saveChanges') }}
-            </button>
-          </div>
-        </form>
-      </section>
-
+      <!-- Loading / Error / Empty -->
       <div
         v-if="isLoading"
-        class="flex justify-center rounded-[28px] border border-gray-200 bg-white py-12 shadow-sm dark:border-gray-800 dark:bg-gray-950"
+        class="flex justify-center py-16 text-sm text-gray-500 dark:text-gray-400"
       >
-        <div class="text-sm text-gray-500 dark:text-gray-400">{{ t('models.loading') }}</div>
+        {{ t('models.loading') }}
       </div>
 
       <div
         v-else-if="loadError"
-        class="rounded-3xl bg-red-50 px-5 py-4 text-sm text-red-600 dark:bg-red-950/40 dark:text-red-300"
+        class="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-600 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
       >
         {{ loadError }}
       </div>
 
       <div
         v-else-if="!models.length"
-        class="flex flex-col items-center justify-center rounded-[28px] border border-gray-200 bg-white py-16 text-center shadow-sm dark:border-gray-800 dark:bg-gray-950"
+        class="flex flex-col items-center justify-center rounded-lg border border-dashed border-gray-300 py-16 text-center dark:border-gray-700"
       >
-        <div class="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-gray-200 bg-gray-50 text-gray-400 dark:border-gray-800 dark:bg-gray-900">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" class="h-6 w-6">
-            <path d="M7 7.5h10M7 12h7M7 16.5h5" stroke-linecap="round" />
-            <rect x="4" y="4" width="16" height="16" rx="3.5" />
-          </svg>
-        </div>
-        <div class="text-lg font-medium text-gray-900 dark:text-gray-100">{{ t('models.emptyTitle') }}</div>
-        <div class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-          {{ t('models.emptyDescription') }}
-        </div>
+        <div class="text-sm text-gray-500 dark:text-gray-400">{{ t('models.emptyTitle') }}</div>
+        <div class="mt-1 text-xs text-gray-400 dark:text-gray-500">{{ t('models.emptyDescription') }}</div>
       </div>
 
-      <div
-        v-else
-        class="overflow-hidden rounded-[28px] border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-950"
-      >
-        <div class="hidden grid-cols-[minmax(0,1.45fr)_minmax(8rem,0.55fr)_minmax(8rem,0.55fr)_minmax(11rem,0.7fr)_auto] gap-4 border-b border-gray-100 bg-gray-50/70 px-5 py-3 text-xs font-medium uppercase tracking-wide text-gray-500 dark:border-gray-850 dark:bg-gray-900/60 dark:text-gray-400 lg:grid">
-          <div>{{ t('models.fields.name') }}</div>
-          <div>{{ t('models.fields.provider') }}</div>
-          <div>{{ t('models.columns.status') }}</div>
-          <div>{{ t('models.fields.updatedAt') }}</div>
-          <div class="text-right">{{ t('models.columns.actions') }}</div>
-        </div>
-
-        <div class="divide-y divide-gray-100 dark:divide-gray-850">
-          <article
-            v-for="model in models"
-            :key="model.id"
-            class="group grid gap-4 px-4 py-4 transition hover:bg-blue-50/30 dark:hover:bg-blue-950/10 lg:grid-cols-[minmax(0,1.45fr)_minmax(8rem,0.55fr)_minmax(8rem,0.55fr)_minmax(11rem,0.7fr)_auto] lg:items-center lg:px-5"
-          >
-            <div class="flex min-w-0 items-start gap-3">
-              <div class="relative flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-slate-50 to-blue-50 ring-1 ring-gray-200 dark:from-gray-900 dark:to-blue-950/30 dark:ring-gray-800">
-                <img
-                  :src="getModelAvatarUrl(model.id)"
-                  :alt="model.name"
-                  class="h-8 w-8 rounded-xl object-cover"
-                />
-                <span class="absolute -bottom-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-full border border-white bg-white px-1 text-[9px] font-semibold text-gray-500 shadow-sm dark:border-gray-950 dark:bg-gray-900 dark:text-gray-400">
-                  {{ getModelInitials(model) }}
-                </span>
-              </div>
-
-              <div class="min-w-0 flex-1">
-                <div class="flex min-w-0 flex-wrap items-center gap-2">
-                  <h3 class="truncate text-[15px] font-semibold text-gray-950 dark:text-gray-100">
-                    {{ model.name }}
-                  </h3>
-                  <span
-                    v-if="model.baseModelId"
-                    class="rounded-full border border-gray-200 bg-white px-2 py-0.5 text-[11px] font-medium text-gray-500 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-400"
+      <!-- Model Table -->
+      <div v-else class="overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-950">
+        <table class="w-full text-left text-sm">
+          <thead>
+            <tr class="border-b border-gray-100 bg-gray-50 text-xs font-medium uppercase tracking-wide text-gray-500 dark:border-gray-800 dark:bg-gray-900/50 dark:text-gray-400">
+              <th class="px-4 py-3 w-[40%]">{{ t('models.fields.name') }}</th>
+              <th class="px-4 py-3 w-[15%]">{{ t('models.fields.provider') }}</th>
+              <th class="px-4 py-3 w-[12%]">{{ t('models.columns.status') }}</th>
+              <th class="px-4 py-3 w-[18%]">{{ t('models.fields.updatedAt') }}</th>
+              <th class="px-4 py-3 w-[15%] text-right">{{ t('models.columns.actions') }}</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-gray-100 dark:divide-gray-800">
+            <tr
+              v-for="model in models"
+              :key="model.id"
+              class="transition hover:bg-gray-50 dark:hover:bg-gray-900/50"
+            >
+              <!-- Name -->
+              <td class="px-4 py-3">
+                <div class="flex items-center gap-3">
+                  <img
+                    :src="getModelAvatarUrl(model.id)"
+                    :alt="model.name"
+                    class="h-8 w-8 rounded-lg object-cover ring-1 ring-gray-200 dark:ring-gray-700"
+                  />
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-2">
+                      <span class="truncate font-medium text-gray-900 dark:text-gray-100">{{ model.name }}</span>
+                      <span v-if="model.baseModelId" class="shrink-0 text-xs text-gray-400 dark:text-gray-500">
+                        {{ model.baseModelId }}
+                      </span>
+                    </div>
+                    <div class="truncate font-mono text-xs text-gray-400 dark:text-gray-500">{{ model.id }}</div>
+                  </div>
+                </div>
+              </td>
+              <!-- Provider -->
+              <td class="px-4 py-3 text-gray-600 dark:text-gray-400">
+                {{ model.provider || 'openai' }}
+              </td>
+              <!-- Status -->
+              <td class="px-4 py-3">
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1.5 text-xs font-medium transition"
+                  :class="model.isActive
+                    ? 'text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300'
+                    : 'text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300'"
+                  @click="handleToggle(model)"
+                >
+                  <span class="h-1.5 w-1.5 rounded-full" :class="model.isActive ? 'bg-emerald-500' : 'bg-gray-400'"></span>
+                  {{ model.isActive ? t('common.enabled') : t('common.disabled') }}
+                </button>
+              </td>
+              <!-- Updated -->
+              <td class="px-4 py-3 text-xs text-gray-500 dark:text-gray-400">
+                <span v-if="model.updatedAt">{{ formatTimestamp(model.updatedAt) }}</span>
+                <span v-else>—</span>
+              </td>
+              <!-- Actions -->
+              <td class="px-4 py-3">
+                <div class="flex justify-end gap-1">
+                  <button
+                    type="button"
+                    class="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-xs text-gray-500 transition hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-200"
+                    @click="openEditModal(model.id)"
+              >
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-3.5 w-3.5">
+                  <path d="M11.5 3.5l5 5M4 12l-1 6 6-1 9.5-9.5a2.12 2.12 0 0 0-3-3L4 12Z" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                {{ t('common.edit') }}
+              </button>
+              <button
+                    type="button"
+                    class="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-xs text-red-500 transition hover:bg-red-50 hover:text-red-600 dark:text-red-400 dark:hover:bg-red-950/30"
+                    @click="handleDelete(model)"
                   >
-                    {{ t('models.baseLabel') }} {{ model.baseModelId }}
-                  </span>
+                    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-3.5 w-3.5">
+                      <path d="M7.25 3.75h5.5M4.75 6.25h10.5M8.25 8.75v5M11.75 8.75v5M6 6.25l.6 9.05a1.5 1.5 0 0 0 1.5 1.4h3.8a1.5 1.5 0 0 0 1.5-1.4l.6-9.05" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                    {{ t('common.delete') }}
+                  </button>
                 </div>
-                <div class="mt-1 truncate font-mono text-xs text-gray-500 dark:text-gray-400">
-                  {{ model.id }}
-                </div>
-              </div>
-            </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
 
-            <div class="flex items-center justify-between gap-3 lg:block">
-              <span class="text-xs font-medium text-gray-500 dark:text-gray-400 lg:hidden">{{ t('models.fields.provider') }}</span>
-              <span class="inline-flex max-w-full items-center rounded-full bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-700 dark:bg-gray-900 dark:text-gray-300">
-                <span class="truncate">{{ model.provider || 'openai' }}</span>
-              </span>
-            </div>
-
-            <div class="flex items-center justify-between gap-3 lg:block">
-              <span class="text-xs font-medium text-gray-500 dark:text-gray-400 lg:hidden">{{ t('models.columns.status') }}</span>
-              <button
-                type="button"
-                class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-                :class="model.isActive
-                  ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-100 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300 dark:ring-emerald-900/60 dark:hover:bg-emerald-950/60'
-                  : 'bg-gray-100 text-gray-600 ring-1 ring-gray-200 hover:bg-gray-200 dark:bg-gray-900 dark:text-gray-300 dark:ring-gray-800 dark:hover:bg-gray-850'"
-                @click="handleToggle(model)"
-              >
-                <span
-                  class="h-1.5 w-1.5 rounded-full"
-                  :class="model.isActive ? 'bg-emerald-500' : 'bg-gray-400'"
-                ></span>
-                {{ model.isActive ? t('common.enabled') : t('common.disabled') }}
-              </button>
-            </div>
-
-            <div class="flex items-center justify-between gap-3 text-xs text-gray-500 dark:text-gray-400 lg:block">
-              <span class="font-medium lg:hidden">{{ t('models.fields.updatedAt') }}</span>
-              <span v-if="hasTimestamp(model.updatedAt)">{{ formatTimestamp(model.updatedAt) }}</span>
-              <span v-else class="text-gray-400 dark:text-gray-500">{{ t('models.noUpdateRecord') }}</span>
-            </div>
-
-            <div class="flex justify-end gap-1.5">
-              <button
-                type="button"
-                class="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-600 shadow-sm transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-300 dark:hover:border-blue-900 dark:hover:bg-blue-950/30 dark:hover:text-blue-300"
-                @click="pushWithCurrentRedirect(getModelEditPath(model.id))"
-              >
-                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-3.5 w-3.5">
-                  <path d="M2.75 10s2.5-4.25 7.25-4.25S17.25 10 17.25 10 14.75 14.25 10 14.25 2.75 10 2.75 10Z" stroke-linecap="round" stroke-linejoin="round" />
-                  <circle cx="10" cy="10" r="1.75" />
-                </svg>
-                {{ t('models.viewAction') }}
-              </button>
-              <button
-                type="button"
-                class="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-transparent px-3 py-1.5 text-xs font-medium text-red-500 transition hover:border-red-100 hover:bg-red-50 hover:text-red-600 focus:outline-none focus:ring-2 focus:ring-red-500/20 dark:hover:border-red-950 dark:hover:bg-red-950/30"
-                @click="handleDelete(model)"
-              >
-                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-3.5 w-3.5">
-                  <path d="M7.25 3.75h5.5M4.75 6.25h10.5M8.25 8.75v5M11.75 8.75v5M6 6.25l.6 9.05a1.5 1.5 0 0 0 1.5 1.4h3.8a1.5 1.5 0 0 0 1.5-1.4l.6-9.05" stroke-linecap="round" stroke-linejoin="round" />
-                </svg>
-                {{ t('common.delete') }}
-              </button>
-            </div>
-          </article>
-        </div>
-
-        <div class="flex items-center justify-between border-t border-gray-100 bg-gray-50/70 px-5 py-4 text-sm text-gray-500 dark:border-gray-850 dark:bg-gray-900/60 dark:text-gray-400">
-          <div>{{ t('common.pageSummary', { currentPage, totalPages: hasNextPage ? '…' : currentPage }) }}</div>
-          <div class="flex gap-2">
+        <!-- Pagination -->
+        <div class="flex items-center justify-between border-t border-gray-100 px-4 py-3 text-xs text-gray-500 dark:border-gray-800 dark:text-gray-400">
+          <span>{{ t('common.pageSummary', { currentPage, totalPages: hasNextPage ? '…' : currentPage }) }}</span>
+          <div class="flex gap-1">
             <button
               type="button"
-              class="rounded-xl border border-gray-200 px-3 py-1.5 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:border-gray-100 disabled:bg-gray-50 disabled:text-gray-300 dark:border-gray-800 dark:hover:bg-gray-850 dark:disabled:border-gray-850 dark:disabled:bg-gray-950 dark:disabled:text-gray-700"
+              class="rounded-md border border-gray-200 px-2.5 py-1 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-gray-700 dark:hover:bg-gray-800"
               :disabled="currentPage <= 1"
               @click="currentPage -= 1"
             >
@@ -1839,7 +1002,7 @@ onBeforeUnmount(() => {
             </button>
             <button
               type="button"
-              class="rounded-xl border border-gray-200 px-3 py-1.5 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:border-gray-100 disabled:bg-gray-50 disabled:text-gray-300 dark:border-gray-800 dark:hover:bg-gray-850 dark:disabled:border-gray-850 dark:disabled:bg-gray-950 dark:disabled:text-gray-700"
+              class="rounded-md border border-gray-200 px-2.5 py-1 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-gray-700 dark:hover:bg-gray-800"
               :disabled="!hasNextPage"
               @click="currentPage += 1"
             >
@@ -1848,6 +1011,417 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
+
+      <!-- Remote Model Import (shown when creating) -->
+      <section v-if="isFormModalOpen && isCreateMode" class="rounded-lg border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-950">
+        <div class="flex items-center justify-between border-b border-gray-100 px-4 py-3 dark:border-gray-800">
+          <div>
+            <h2 class="text-sm font-medium text-gray-900 dark:text-gray-100">{{ t('models.fetchConfigTitle') }}</h2>
+            <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{{ t('models.fetchConfigDescription') }}</p>
+          </div>
+        </div>
+
+        <div class="px-4 py-4">
+          <div class="grid gap-4 md:grid-cols-2">
+            <div class="relative">
+              <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.upstream') }}</span>
+              <button
+                type="button"
+                class="flex w-full items-center justify-between gap-3 rounded-lg border border-gray-200 bg-white px-3 py-2.5 text-left text-sm outline-none transition focus:border-blue-400 focus:ring-1 focus:ring-blue-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
+                @click="isUpstreamSelectorOpen = !isUpstreamSelectorOpen"
+              >
+                <span v-if="selectedUpstream" class="min-w-0">
+                  <span class="flex items-center gap-2">
+                    <span class="h-2 w-2 rounded-full bg-emerald-500"></span>
+                    <span class="font-medium text-gray-950 dark:text-gray-100">{{ selectedUpstream.name }}</span>
+                  </span>
+                  <span class="mt-1 block truncate text-xs text-gray-500 dark:text-gray-400">{{ selectedUpstream.baseUrl }}</span>
+                </span>
+                <span v-else class="text-gray-500 dark:text-gray-400">{{ t('models.placeholders.selectUpstream') }}</span>
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4 shrink-0 text-gray-400 transition" :class="isUpstreamSelectorOpen ? 'rotate-180' : ''">
+                  <path d="m5 8 5 5 5-5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+
+              <div
+                v-if="isUpstreamSelectorOpen"
+                class="absolute z-20 mt-1 max-h-64 w-full overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-gray-700 dark:bg-gray-900"
+              >
+                <button
+                  v-for="item in activeUpstreams"
+                  :key="item.id"
+                  type="button"
+                  class="flex w-full items-center gap-3 px-3 py-2 text-left text-sm transition hover:bg-gray-50 dark:hover:bg-gray-800"
+                  :class="selectedUpstreamId === item.id ? 'bg-blue-50 dark:bg-blue-950/30' : ''"
+                  @click="selectUpstream(item.id)"
+                >
+                  <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+                  <span class="min-w-0 flex-1">
+                    <span class="truncate font-medium text-gray-900 dark:text-gray-100">{{ item.name }}</span>
+                    <span class="block truncate text-xs text-gray-400 dark:text-gray-500">{{ item.baseUrl }}</span>
+                  </span>
+                </button>
+                <div
+                  v-if="!activeUpstreams.length"
+                  class="px-3 py-4 text-center text-xs text-gray-400 dark:text-gray-500"
+                >
+                  暂无可用上游渠道，请先到管理员设置中新增并保存。
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="mt-3 flex flex-wrap gap-2">
+            <button
+              type="button"
+              class="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="isFetchingRemoteModels || !canFetchRemoteModels"
+              @click="fetchRemoteModels"
+            >
+              {{ isFetchingRemoteModels ? t('models.fetchingRemoteModels') : t('models.fetchModelsAction') }}
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-gray-200 px-4 py-2 text-sm text-gray-600 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800"
+              :disabled="!canAddSelectedRemoteModels"
+              @click="addSelectedRemoteModels"
+            >
+              {{ isAddingRemoteModels ? t('common.saving') : t('models.addSelected') }}
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-gray-200 px-4 py-2 text-sm text-gray-600 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800"
+              :disabled="!selectableRemoteModels.length"
+              @click="toggleSelectAllRemoteModels"
+            >
+              {{ areAllRemoteModelsSelected ? t('common.clear') : t('models.selectAllAvailable') }}
+            </button>
+          </div>
+
+          <div
+            v-if="remoteFetchError"
+            class="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+          >
+            {{ remoteFetchError }}
+          </div>
+
+          <div
+            v-else-if="remoteModels.length"
+            class="mt-3 rounded-lg border border-gray-200 dark:border-gray-800"
+          >
+            <div class="border-b border-gray-100 px-3 py-2 text-xs font-medium text-gray-500 dark:border-gray-800 dark:text-gray-400">
+              {{ t('models.remoteListTitle', { count: remoteModels.length }) }}
+            </div>
+            <div class="divide-y divide-gray-100 dark:divide-gray-800">
+              <div
+                v-for="model in remoteModels"
+                :key="model.id"
+                class="flex items-center gap-3 px-3 py-2.5 transition hover:bg-gray-50 dark:hover:bg-gray-900/50"
+              >
+                <input
+                  :checked="selectedRemoteModelIds.includes(model.id)"
+                  :disabled="model.isAdded"
+                  type="checkbox"
+                  class="h-4 w-4 rounded border-gray-300"
+                  @change="toggleRemoteSelection(model.id)"
+                />
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-2">
+                    <span class="truncate text-sm font-medium text-gray-900 dark:text-gray-100">{{ model.name }}</span>
+                    <span v-if="model.isAdded" class="text-xs text-emerald-600 dark:text-emerald-400">{{ t('models.alreadyAdded') }}</span>
+                  </div>
+                  <div class="truncate font-mono text-xs text-gray-400 dark:text-gray-500">{{ model.id }}</div>
+                </div>
+                <span class="shrink-0 text-xs text-gray-400 dark:text-gray-500">{{ model.provider }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
+
+    <!-- Model Form Modal -->
+    <Teleport to="body">
+      <div
+        v-if="isFormModalOpen"
+        class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 px-4 py-8"
+        @click.self="closeFormModal"
+        @keydown.escape="closeFormModal"
+      >
+        <div class="relative w-full max-w-3xl rounded-xl border border-gray-200 bg-white shadow-2xl dark:border-gray-800 dark:bg-gray-950">
+          <!-- Header -->
+          <div class="flex items-center justify-between border-b border-gray-100 px-6 py-4 dark:border-gray-850">
+            <div>
+              <h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100">
+                {{ isCreateMode ? t('models.addModels') : t('models.editModel') }}
+              </h2>
+              <p class="mt-0.5 text-sm text-gray-500 dark:text-gray-400">
+                {{ isCreateMode ? t('models.fetchConfigDescription') : t('models.editDescription') }}
+              </p>
+            </div>
+            <button
+              type="button"
+              class="rounded-md p-1.5 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-800 dark:hover:text-gray-300"
+              @click="closeFormModal"
+            >
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" class="h-5 w-5">
+                <path d="M5 5l10 10M15 5 5 15" stroke-linecap="round" />
+              </svg>
+            </button>
+          </div>
+
+          <!-- Body -->
+          <div class="max-h-[calc(90vh-8rem)] overflow-y-auto px-6 py-5">
+            <div
+              v-if="isLoadingEditor"
+              class="flex items-center justify-center py-12 text-sm text-gray-500 dark:text-gray-400"
+            >
+              {{ t('models.loading') }}
+            </div>
+
+            <form v-else @submit.prevent="handleSubmit">
+              <!-- Timestamps (edit only) -->
+              <div v-if="isEditMode && currentModelDetail" class="mb-5 grid gap-3 text-xs text-gray-500 dark:text-gray-400 md:grid-cols-2">
+                <div class="rounded-lg border border-gray-200 px-3 py-2 dark:border-gray-800">
+                  <div class="font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.createdAt') }}</div>
+                  <div class="mt-1">{{ formatTimestamp(currentModelDetail.createdAt) }}</div>
+                </div>
+                <div class="rounded-lg border border-gray-200 px-3 py-2 dark:border-gray-800">
+                  <div class="font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.updatedAt') }}</div>
+                  <div class="mt-1">{{ formatTimestamp(currentModelDetail.updatedAt) }}</div>
+                </div>
+              </div>
+
+              <!-- Basic Info -->
+              <div class="mb-5">
+                <h3 class="mb-3 text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">基本信息</h3>
+                <div class="grid gap-3 md:grid-cols-2">
+                  <label class="block">
+                    <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.id') }}</span>
+                    <input
+                      v-model="form.id"
+                      :disabled="isEditMode"
+                      class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 outline-none transition focus:border-blue-400 focus:ring-1 focus:ring-blue-400 disabled:bg-gray-100 disabled:text-gray-500 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:focus:border-blue-500 dark:focus:ring-blue-500 dark:disabled:bg-gray-900/60 dark:disabled:text-gray-500"
+                      placeholder="my-model-id"
+                    />
+                  </label>
+                  <label class="block">
+                    <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.name') }}</span>
+                    <input
+                      v-model="form.name"
+                      class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 outline-none transition focus:border-blue-400 focus:ring-1 focus:ring-blue-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:focus:border-blue-500 dark:focus:ring-blue-500"
+                    />
+                  </label>
+                  <label class="block">
+                    <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.provider') }}</span>
+                    <input
+                      v-model="form.provider"
+                      class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 outline-none transition focus:border-blue-400 focus:ring-1 focus:ring-blue-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:focus:border-blue-500 dark:focus:ring-blue-500"
+                    />
+                  </label>
+                  <label class="block">
+                    <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.baseModel') }}</span>
+                    <input
+                      v-model="form.baseModelId"
+                      class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 outline-none transition focus:border-blue-400 focus:ring-1 focus:ring-blue-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:focus:border-blue-500 dark:focus:ring-blue-500"
+                    />
+                  </label>
+                  <label class="block md:col-span-2">
+                    <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.tags') }}</span>
+                    <input
+                      v-model="form.tagsText"
+                      class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 outline-none transition focus:border-blue-400 focus:ring-1 focus:ring-blue-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:focus:border-blue-500 dark:focus:ring-blue-500"
+                      :placeholder="t('models.placeholders.tags')"
+                    />
+                  </label>
+                  <label class="block md:col-span-2">
+                    <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('common.description') }}</span>
+                    <textarea
+                      v-model="form.description"
+                      rows="2"
+                      class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 outline-none transition focus:border-blue-400 focus:ring-1 focus:ring-blue-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:focus:border-blue-500 dark:focus:ring-blue-500"
+                    ></textarea>
+                  </label>
+                  <label class="block md:col-span-2">
+                    <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('common.avatarUrl') }}</span>
+                    <input
+                      v-model="form.profileImageUrl"
+                      type="url"
+                      class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 outline-none transition focus:border-blue-400 focus:ring-1 focus:ring-blue-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:focus:border-blue-500 dark:focus:ring-blue-500"
+                      placeholder="https://example.com/model.png"
+                    />
+                  </label>
+                  <label class="flex items-center gap-3 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-700 dark:border-gray-800 dark:bg-gray-900/60 dark:text-gray-200">
+                    <input v-model="form.isActive" type="checkbox" class="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500" />
+                    {{ t('models.fields.enable') }}
+                  </label>
+                </div>
+              </div>
+
+              <!-- Connection -->
+              <div class="mb-5">
+                <h3 class="mb-3 text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">连接配置</h3>
+                <div class="grid gap-3 md:grid-cols-2">
+                  <div class="block">
+                    <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.endpointMode') }}</span>
+                    <div class="grid grid-cols-3 gap-1 rounded-lg bg-gray-100 p-0.5 dark:bg-gray-900">
+                      <button
+                        v-for="option in endpointModeOptions"
+                        :key="option.value"
+                        type="button"
+                        class="min-h-8 rounded-md px-2 text-xs font-medium transition focus:outline-none focus:ring-1 focus:ring-blue-400"
+                        :class="form.endpointMode === option.value
+                          ? 'bg-white text-blue-700 shadow-sm ring-1 ring-blue-100 dark:bg-gray-950 dark:text-blue-200 dark:ring-blue-900/50'
+                          : 'text-gray-500 hover:bg-white/70 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-950 dark:hover:text-white'"
+                        @click="form.endpointMode = option.value"
+                      >
+                        {{ option.label }}
+                      </button>
+                    </div>
+                  </div>
+                  <label v-if="form.endpointMode === 'custom'" class="block">
+                    <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.endpoint') }}</span>
+                    <input
+                      v-model="form.endpoint"
+                      class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 outline-none transition focus:border-blue-400 focus:ring-1 focus:ring-blue-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:focus:border-blue-500 dark:focus:ring-blue-500"
+                      :placeholder="t('models.placeholders.endpoint')"
+                    />
+                  </label>
+                  <label class="block">
+                    <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.baseUrl') }}</span>
+                    <input
+                      v-model="form.baseUrl"
+                      class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 outline-none transition focus:border-blue-400 focus:ring-1 focus:ring-blue-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:focus:border-blue-500 dark:focus:ring-blue-500"
+                      :placeholder="t('models.placeholders.baseUrl')"
+                    />
+                  </label>
+                  <label class="block">
+                    <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.apiKey') }}</span>
+                    <input
+                      v-model="form.apiKey"
+                      type="password"
+                      class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 outline-none transition focus:border-blue-400 focus:ring-1 focus:ring-blue-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:focus:border-blue-500 dark:focus:ring-blue-500"
+                      :placeholder="t('models.placeholders.apiKey')"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <!-- Runtime Params -->
+              <div class="mb-5">
+                <h3 class="mb-3 text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">{{ t('models.fields.runtimeParams') }}</h3>
+                <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <div class="block">
+                    <span class="mb-1.5 block text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('models.fields.reasoningEffort') }}</span>
+                    <div class="grid grid-cols-5 gap-0.5 rounded-lg bg-gray-100 p-0.5 dark:bg-gray-900">
+                      <button
+                        v-for="option in reasoningEffortOptions"
+                        :key="option.value"
+                        type="button"
+                        class="min-h-9 rounded-xl px-1 text-[11px] font-semibold transition focus:outline-none focus:ring-2 focus:ring-blue-500/25"
+                        :class="form.reasoningEffort === option.value
+                          ? 'bg-white text-blue-700 shadow-sm ring-1 ring-blue-100 dark:bg-gray-950 dark:text-blue-200 dark:ring-blue-900/50'
+                          : 'text-gray-500 hover:bg-white/70 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-950 dark:hover:text-white'"
+                        @click="form.reasoningEffort = option.value"
+                      >
+                        {{ option.label }}
+                      </button>
+                    </div>
+                  </div>
+                  <label class="block rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 dark:border-gray-800 dark:bg-gray-900/60">
+                    <span class="mb-1 block text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('models.fields.contextWindow') }}</span>
+                    <input
+                      v-model="form.contextWindow"
+                      inputmode="numeric"
+                      class="w-full bg-transparent text-sm text-gray-900 outline-none placeholder:text-gray-400 dark:text-gray-100"
+                      :placeholder="t('models.placeholders.contextWindow')"
+                    />
+                  </label>
+                  <label class="block rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 dark:border-gray-800 dark:bg-gray-900/60">
+                    <span class="mb-1 block text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('models.fields.maxContextTokens') }}</span>
+                    <input
+                      v-model="form.maxContextTokens"
+                      inputmode="numeric"
+                      class="w-full bg-transparent text-sm text-gray-900 outline-none placeholder:text-gray-400 dark:text-gray-100"
+                      :placeholder="t('models.placeholders.maxContextTokens')"
+                    />
+                  </label>
+                  <label class="block rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 dark:border-gray-800 dark:bg-gray-900/60">
+                    <span class="mb-1 block text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('models.fields.maxTokens') }}</span>
+                    <input
+                      v-model="form.maxTokens"
+                      inputmode="numeric"
+                      class="w-full bg-transparent text-sm text-gray-900 outline-none placeholder:text-gray-400 dark:text-gray-100"
+                      :placeholder="t('models.placeholders.maxTokens')"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <!-- Advanced JSON -->
+              <div class="mb-5">
+                <h3 class="mb-3 text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">高级配置</h3>
+                <div class="grid gap-3">
+                  <label class="block">
+                    <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.meta') }}</span>
+                    <textarea
+                      v-model="form.metaText"
+                      rows="4"
+                      class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 font-mono text-xs text-gray-900 outline-none transition focus:border-blue-400 focus:ring-1 focus:ring-blue-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:focus:border-blue-500 dark:focus:ring-blue-500"
+                    ></textarea>
+                  </label>
+                  <label class="block">
+                    <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.params') }}</span>
+                    <textarea
+                      v-model="form.paramsText"
+                      rows="4"
+                      class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 font-mono text-xs text-gray-900 outline-none transition focus:border-blue-400 focus:ring-1 focus:ring-blue-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:focus:border-blue-500 dark:focus:ring-blue-500"
+                    ></textarea>
+                  </label>
+                  <label class="block">
+                    <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.accessGrants') }}</span>
+                    <textarea
+                      v-model="form.accessGrantsText"
+                      rows="3"
+                      class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 font-mono text-xs text-gray-900 outline-none transition focus:border-blue-400 focus:ring-1 focus:ring-blue-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:focus:border-blue-500 dark:focus:ring-blue-500"
+                    ></textarea>
+                  </label>
+                </div>
+              </div>
+            </form>
+          </div>
+
+          <!-- Footer -->
+          <div class="flex items-center justify-between border-t border-gray-100 px-6 py-4 dark:border-gray-850">
+            <button
+              v-if="isEditMode"
+              type="button"
+              class="rounded-md px-3 py-1.5 text-sm text-gray-500 transition hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-200"
+              @click="handleResetEditor"
+            >
+              {{ t('common.reset') }}
+            </button>
+            <span v-else></span>
+            <div class="flex gap-2">
+              <button
+                type="button"
+                class="rounded-lg border border-gray-200 px-4 py-2 text-sm text-gray-600 transition hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800"
+                @click="closeFormModal"
+              >
+                {{ t('common.cancel') }}
+              </button>
+              <button
+                type="submit"
+                class="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-500"
+                :disabled="isSaving || !canSubmit"
+                @click="handleSubmit"
+              >
+                {{ isSaving ? t('common.saving') : t('common.saveChanges') }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>

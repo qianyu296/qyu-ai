@@ -22,6 +22,7 @@ TRANSPORT_PARAM_KEYS = {
     "folder_id",
     "id",
     "message_ids",
+    "mcp_config",
     "model_item",
     "parent_id",
     "session_id",

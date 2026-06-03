@@ -58,23 +58,6 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAdmin: true },
       },
       {
-        path: 'workspace/models/create',
-        redirect: (to) => ({
-          name: 'AdminSettingsModelsCreate',
-          query: to.query,
-        }),
-        meta: { requiresAdmin: true },
-      },
-      {
-        path: 'workspace/models/edit/:modelId',
-        redirect: (to) => ({
-          name: 'AdminSettingsModelsEdit',
-          params: { modelId: String(to.params.modelId ?? '') },
-          query: to.query,
-        }),
-        meta: { requiresAdmin: true },
-      },
-      {
         path: 'workspace/knowledge',
         name: 'WorkspaceKnowledge',
         component: () => import('@/views/workspace/KnowledgeView.vue'),
@@ -120,24 +103,6 @@ const routes: RouteRecordRaw[] = [
         path: 'admin/settings',
         redirect: { name: 'AdminSettings', params: { tab: 'general' } },
         meta: { requiresAdmin: true },
-      },
-      {
-        path: 'admin/settings/models/create',
-        name: 'AdminSettingsModelsCreate',
-        component: () => import('@/views/admin/SettingsView.vue'),
-        meta: { requiresAdmin: true },
-        props: { tab: 'models', modelMode: 'create' },
-      },
-      {
-        path: 'admin/settings/models/edit/:modelId',
-        name: 'AdminSettingsModelsEdit',
-        component: () => import('@/views/admin/SettingsView.vue'),
-        meta: { requiresAdmin: true },
-        props: (route) => ({
-          tab: 'models',
-          modelMode: 'edit',
-          modelId: String(route.params.modelId ?? ''),
-        }),
       },
       {
         path: 'admin/settings/:tab',

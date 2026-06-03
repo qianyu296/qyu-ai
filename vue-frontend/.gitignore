@@ -3,4 +3,6 @@ dist
 .DS_Store
 .idea
 *.local
+vite.config.js
+vite.config.d.ts
 

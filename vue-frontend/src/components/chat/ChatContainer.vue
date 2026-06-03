@@ -6,8 +6,8 @@ import MessageList from '@/components/chat/MessageList.vue'
 import { useChat } from '@/composables/useChat'
 import { useAuthGateStore } from '@/stores/authGate'
 import { useAuthStore } from '@/stores/auth'
-import { takePendingInitialMessage } from '@/utils/pendingInitialMessage'
-import { onBeforeUnmount, watch } from 'vue'
+import { peekPendingInitialMessage, takePendingInitialMessage } from '@/utils/pendingInitialMessage'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 
@@ -50,15 +50,23 @@ const {
 } = useChat()
 
 const consumedInitialMessages = new Set<string>()
+const isBootstrappingInitialMessage = ref(Boolean(peekPendingInitialMessage(props.chatId)?.trim()))
+
+function syncBootstrappingState(chatId: string) {
+  isBootstrappingInitialMessage.value = Boolean(peekPendingInitialMessage(chatId)?.trim())
+}
 
 async function handleLoad(chatId: string) {
   try {
+    syncBootstrappingState(chatId)
+
     if (!authStore.isAuthenticated) {
       const signedIn = await authGate.requestSignIn({
         title: t('auth.modal.title'),
         description: t('auth.modal.description'),
       })
       if (!signedIn) {
+        isBootstrappingInitialMessage.value = false
         return
       }
     }
@@ -69,10 +77,18 @@ async function handleLoad(chatId: string) {
       const pendingInitialMessage = takePendingInitialMessage(chatId)
       if (pendingInitialMessage?.trim()) {
         consumedInitialMessages.add(chatId)
-        await sendMessage(pendingInitialMessage)
+        const sendPromise = sendMessage(pendingInitialMessage)
+        isBootstrappingInitialMessage.value = false
+        void sendPromise.catch(() => {
+          toast.error('消息发送失败')
+        })
+        return
       }
     }
+
+    isBootstrappingInitialMessage.value = false
   } catch {
+    isBootstrappingInitialMessage.value = false
     // rendered by loadError
   }
 }
@@ -130,6 +146,7 @@ async function handleRemoveFile(fileId: string) {
 watch(
   () => props.chatId,
   (chatId) => {
+    syncBootstrappingState(chatId)
     void handleLoad(chatId)
   },
   { immediate: true }
@@ -144,10 +161,10 @@ onBeforeUnmount(() => {
 <template>
   <div class="flex h-full min-h-[calc(100vh-56px)] flex-col bg-white dark:bg-gray-900">
     <ChatPlaceholder
-      v-if="isLoading"
+      v-if="isLoading || isBootstrappingInitialMessage"
       variant="loading"
       title="正在加载会话"
-      description="正在恢复消息历史和当前分支。"
+      :description="isBootstrappingInitialMessage ? '正在创建会话并注入首条消息。' : '正在恢复消息历史和当前分支。'"
     />
 
     <ChatPlaceholder

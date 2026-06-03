@@ -12,6 +12,7 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    allowedHosts: ['www.yfxlab.top', 'yfxlab.top'],
     proxy: {
       '/api': {
         target: 'http://localhost:8080',

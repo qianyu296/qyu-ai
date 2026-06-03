@@ -22,9 +22,10 @@ async def create_chat_completion(request: ChatCompletionRequest):
     try:
         if settings.mcp_agent_enabled and settings.engine == "langchain":
             logger.info(
-                "Routing chat completion to LangChain MCP Agent: model=%s stream=%s mcp_config=%s",
+                "Routing chat completion to LangChain MCP Agent: model=%s stream=%s request_mcp_config=%s default_mcp_config=%s",
                 request.model,
                 request.stream,
+                bool(getattr(request, "mcp_config", None)),
                 settings.mcp_config_path,
             )
             agent = LangChainMcpAgent(settings)

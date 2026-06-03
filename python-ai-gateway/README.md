@@ -26,12 +26,18 @@ cp .env.example .env
 - `AI_GATEWAY_ENGINE`：模型调用引擎，可选 `httpx` 或 `langchain`，默认 `httpx`
 - `AI_GATEWAY_INTERNAL_TOKEN`：Java 调用网关使用的内部服务 token；为空时本地调试不校验
 - `AI_GATEWAY_MCP_AGENT_ENABLED`：是否启用 Python 内部 LangChain MCP Agent；启用后由 Python 直接连接 MCP、`bind_tools` 并执行工具循环，默认 `false`
-- `AI_GATEWAY_MCP_CONFIG_PATH`：MCP Agent 使用的 `mcp_config.json` 路径，格式兼容 `langchain_mcp_terminal_agent/mcp_config.json`
+- `AI_GATEWAY_MCP_CONFIG_PATH`：MCP Agent 使用的 `mcp_config.json` 路径，默认为项目根目录下的 `mcp_config.json`
 - `AI_GATEWAY_MAX_TOOL_ROUNDS`：Python 工具循环最大轮数，默认 `8`
 - `AI_GATEWAY_ASYNC_TASK_MAX_TOOL_ROUNDS`：检测到异步任务仍在运行时使用的最大工具轮数，默认 `50`
 - `AI_GATEWAY_ASYNC_TASK_POLL_INTERVAL_SECONDS`：异步任务继续查询前的等待间隔，默认 `5`
 - `AI_GATEWAY_DEFAULT_MODEL`：模型列表探针返回的占位模型名，默认 `gpt-4o-mini`
 - `AI_GATEWAY_REQUEST_TIMEOUT_SECONDS`：非流式请求超时，默认 `120`；如果启用长轮询异步任务，需要大于异步任务轮数乘以轮询间隔
+- `AI_GATEWAY_REDIS_URL`：可选 Redis 连接地址，用于阶段 4 会话记忆加速层；为空时禁用
+- `AI_GATEWAY_REDIS_PASSWORD`：可选 Redis 密码；也可以把密码直接写在 `AI_GATEWAY_REDIS_URL` 中
+- `AI_GATEWAY_REDIS_KEY_PREFIX`：Redis key 前缀，默认 `ai-gateway`
+- `AI_GATEWAY_REDIS_MEMORY_TTL_SECONDS`：Redis 会话记忆 TTL，默认 `86400`
+
+Redis 当前使用用户隔离 key：`{prefix}:user:{userId}:chat:{chatId}:summary`、`memory_meta` 和 `recent`。`recent` 只缓存最近热窗口，用于减少连续请求的上下文重建成本；Java 仍必须在每次请求中完成会话权限校验并传入当前授权历史页。
 
 `.env` 包含密钥，已被 `.gitignore` 忽略；不要提交真实 API Key。
 
@@ -41,6 +47,7 @@ cp .env.example .env
 - `GET /v1/models`
 - `GET /v1/mcp-agent/status`
 - `POST /v1/chat/completions`
+- `POST /internal/context/assemble`
 
 `POST /v1/chat/completions` 支持 `stream=false` 的 JSON 响应，也支持 `stream=true` 的 OpenAI chunk 风格 SSE，并以 `data: [DONE]` 结束。
 
@@ -53,6 +60,8 @@ Java 会把聊天请求中的 `files` 等业务元数据随请求转发给网关
 ## 后续：LlamaIndex 上下文压缩与 RAG
 
 阶段 4/5 计划把会话记忆、上下文压缩、RAG 检索增强和滑动窗口历史读取迁到 Python AI Gateway，并优先使用 LlamaIndex 实现。Java 继续负责会话历史、知识库权限和摘要元数据持久化；Python 负责运行时 token 预算、短期窗口、长期摘要、retriever/rerank、citation 和最终 messages 组装。
+
+当前已落地阶段 4 的内部协议骨架：Java 调用 `POST /internal/context/assemble`，把已校验的最近历史窗口、当前输入、模型上下文窗口、预留输出/工具/RAG/system 预算、已有摘要元数据和知识库选择传给 Python。Python 返回最终 `messages`、`contextStatus`、`memoryPatch`、`knowledgeContext` 和 `historyPageRequest`。这一步先使用确定性预算估算和最近窗口选择，避免继续扩展 Java 手写压缩触发逻辑；后续 LlamaIndex Memory、Retriever、Reranker、Citation 和 Redis cache 会接入 `ContextOrchestrator`，不改变 Java 与前端事件协议。
 
 该方向会替换旧的手写会话压缩逻辑。压缩触发必须基于模型上下文窗口、预留输出预算、RAG/工具预算和真实 token 估算，不能再按固定消息数或粗略字符数触发。详细方案见 `java-backend/docs/FastAPI_AI网关迁移方案.md` 的阶段 4/5。
 

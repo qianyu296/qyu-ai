@@ -348,6 +348,10 @@ function isMcpImageEvent(delta: StreamDelta) {
   return (delta.type === 'mcp_tool_start' || delta.type === 'mcp_tool_result') && delta.category === 'image'
 }
 
+function isMcpToolEvent(delta: StreamDelta) {
+  return (delta.type === 'mcp_tool_start' || delta.type === 'mcp_tool_result') && delta.category === 'tool'
+}
+
 function hasImageReference(value: unknown): boolean {
   if (typeof value === 'string') {
     return value.startsWith('http://') || value.startsWith('https://') || value.startsWith('data:image/')
@@ -1123,6 +1127,25 @@ export function useChat() {
                 failed: delta.failed,
                 timedOut: delta.timed_out,
                 archivedFile: archivedFile ?? (previousInfo.mcp_image_generation as { archivedFile?: ChatFile } | undefined)?.archivedFile,
+              },
+            }
+            syncStreamMessageToCurrentChat(streamChatId, assistantMessage)
+            refreshVisibleMessagesIfCurrent(streamChatId)
+            return
+          }
+
+          if (isMcpToolEvent(delta)) {
+            const previousInfo = assistantMessage.info ?? {}
+            assistantMessage.info = {
+              ...previousInfo,
+              mcp_tool_call: {
+                status: delta.type === 'mcp_tool_start' ? 'running' : (delta.failed || delta.status === 'error') ? 'error' : 'done',
+                message: delta.message,
+                toolName: delta.tool_name,
+                result: delta.result,
+                completed: delta.type === 'mcp_tool_result',
+                failed: delta.failed || delta.status === 'error',
+                error_message: delta.error_message,
               },
             }
             syncStreamMessageToCurrentChat(streamChatId, assistantMessage)

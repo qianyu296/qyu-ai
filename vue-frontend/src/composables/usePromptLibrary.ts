@@ -1,5 +1,5 @@
 import type { Prompt } from '@/types'
-import { promptApi } from '@/api/prompts'
+import { promptApi, type PromptSavePayload } from '@/api/prompts'
 import { computed, ref } from 'vue'
 import { normalizePromptCommand } from '@/utils/promptCommands'
 
@@ -65,6 +65,34 @@ export function usePromptLibrary() {
     }
   }
 
+  async function createPrompt(payload: PromptSavePayload): Promise<Prompt> {
+    const created = await promptApi.create(payload)
+    prompts.value.unshift(created)
+    return created
+  }
+
+  async function updatePrompt(id: string, payload: PromptSavePayload): Promise<Prompt> {
+    const updated = await promptApi.update(id, payload)
+    const index = prompts.value.findIndex((item) => item.id === id)
+    if (index >= 0) {
+      prompts.value.splice(index, 1, updated)
+    }
+    return updated
+  }
+
+  async function togglePrompt(id: string): Promise<void> {
+    await promptApi.toggle(id)
+    const prompt = prompts.value.find((item) => item.id === id)
+    if (prompt) {
+      prompt.is_active = !prompt.is_active
+    }
+  }
+
+  async function deletePrompt(id: string): Promise<void> {
+    await promptApi.remove(id)
+    prompts.value = prompts.value.filter((item) => item.id !== id)
+  }
+
   return {
     prompts,
     activePrompts,
@@ -73,5 +101,9 @@ export function usePromptLibrary() {
     error,
     loadPrompts,
     getPromptByCommand,
+    createPrompt,
+    updatePrompt,
+    togglePrompt,
+    deletePrompt,
   }
 }

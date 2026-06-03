@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "datetime": {
+      "transport": "stdio",
+      "command": "python",
+      "args": ["mcp_servers/datetime_server.py"]
+    },
+    "image_utils": {
+      "transport": "stdio",
+      "command": "python",
+      "args": ["mcp_servers/image_utils_server.py"]
+    },
+    "remote_mcp": {
+      "transport": "streamable_http",
+      "url": "http://43.131.240.216:1456/mcp",
+      "headers": {
+        "Authorization": "Bearer sess.eyJ2IjoxLCJraW5kIjoic2Vzc2lvbiIsInN1YiI6IjYxOWYzYjUyMmIzNiIsInJvbGUiOiJ1c2VyIiwibmFtZSI6InJhc3QiLCJpYXQiOjE3Nzk5NzQ0OTUsImV4cCI6MTc4MjU2NjQ5NX0.iYDZ6gXPZhoGNIUain1DOEIQ1vZx7bWc6EABBwfBJOc"
+      }
+    }
+  }
+}

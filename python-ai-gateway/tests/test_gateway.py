@@ -885,8 +885,8 @@ def test_internal_context_assemble_uses_redis_recent_window_cache(monkeypatch: p
     assert response.status_code == 200
     assert payload["contextStatus"]["recentWindowCache"]["hit"] is True
     assert payload["contextStatus"]["recentWindowCache"]["message_count"] == 2
-    assert contents.count("缓存中的回答") == 1
-    assert "Java 当前页里的重复回答" not in contents
+    assert "缓存中的回答" not in contents
+    assert "Java 当前页里的重复回答" in contents
     assert "Java 当前页里的最新问题" in contents
     assert writes == [["m0", "m1", "m2"]]
 

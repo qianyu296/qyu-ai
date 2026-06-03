@@ -1,4 +1,12 @@
-import type { PaginatedResponse, User, UserSettings } from '@/types'
+import type {
+  AdminUserCreatePayload,
+  AdminUserDetail,
+  AdminUserListItem,
+  AdminUserUpdatePayload,
+  PaginatedResponse,
+  User,
+  UserSettings,
+} from '@/types'
 import { apiClient } from './client'
 
 export const userApi = {
@@ -18,15 +26,19 @@ export const userApi = {
     return apiClient.post('/users/user/info/update', body)
   },
 
-  list(params?: Record<string, unknown>): Promise<PaginatedResponse<User>> {
+  createByAdmin(body: AdminUserCreatePayload): Promise<AdminUserDetail> {
+    return apiClient.post('/users/create', body)
+  },
+
+  list(params?: Record<string, unknown>): Promise<PaginatedResponse<AdminUserListItem> | AdminUserListItem[]> {
     return apiClient.get('/users/', params as Record<string, string | boolean | number>)
   },
 
-  getById(userId: string): Promise<User> {
+  getById(userId: string): Promise<AdminUserDetail> {
     return apiClient.get(`/users/${userId}/info`)
   },
 
-  updateById(userId: string, body: Partial<User>): Promise<void> {
+  updateById(userId: string, body: AdminUserUpdatePayload): Promise<void> {
     return apiClient.post(`/users/${userId}/update`, body)
   },
 
@@ -34,7 +46,7 @@ export const userApi = {
     return apiClient.del(`/users/${userId}`)
   },
 
-  updateRole(body: { id: string; role: string }): Promise<void> {
+  updateRole(body: { id: string; role: 'admin' | 'user' | 'pending' }): Promise<void> {
     return apiClient.post('/users/update/role', body)
   },
 }

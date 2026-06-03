@@ -452,15 +452,19 @@ export const userApi = {
   },
 
   // 用户列表（管理）
-  list(params?: Record<string, unknown>): Promise<PaginatedResponse<User>> {
+  createByAdmin(body: AdminUserCreatePayload): Promise<AdminUserDetail> {
+    return apiClient.post('/users/create', body)
+  },
+
+  list(params?: Record<string, unknown>): Promise<PaginatedResponse<AdminUserListItem> | AdminUserListItem[]> {
     return apiClient.get('/users/', params as Record<string, string | boolean | number>)
   },
 
-  getById(userId: string): Promise<User> {
+  getById(userId: string): Promise<AdminUserDetail> {
     return apiClient.get(`/users/${userId}/info`)
   },
 
-  updateById(userId: string, body: Partial<User>): Promise<void> {
+  updateById(userId: string, body: AdminUserUpdatePayload): Promise<void> {
     return apiClient.post(`/users/${userId}/update`, body)
   },
 

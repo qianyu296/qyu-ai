@@ -118,24 +118,12 @@ function syncDetailForm() {
   }
 }
 
-function getKnowledgeSeed(value: string) {
-  let hash = 0
-  for (const char of value) {
-    hash = (hash * 31 + char.charCodeAt(0)) % 360
-  }
-  return hash
-}
-
-function getKnowledgeCoverStyle(item: KnowledgeBase) {
-  const seed = getKnowledgeSeed(item.id || item.name)
-  const nextSeed = (seed + 36) % 360
-  const accentSeed = (seed + 120) % 360
-
+function getKnowledgeCoverStyle(_item: KnowledgeBase) {
   return {
     background: [
-      `radial-gradient(circle at 14% 24%, hsla(${accentSeed}, 88%, 78%, 0.22) 0%, transparent 36%)`,
-      `radial-gradient(circle at 86% 18%, hsla(${seed}, 90%, 74%, 0.18) 0%, transparent 32%)`,
-      `linear-gradient(145deg, hsla(${seed}, 42%, 98%, 1) 0%, hsla(${nextSeed}, 58%, 95%, 1) 52%, hsla(${accentSeed}, 52%, 96%, 1) 100%)`,
+      'radial-gradient(circle at 14% 22%, rgba(148, 163, 184, 0.10) 0%, transparent 28%)',
+      'radial-gradient(circle at 86% 18%, rgba(148, 163, 184, 0.08) 0%, transparent 24%)',
+      'linear-gradient(180deg, rgba(248, 250, 252, 0.98) 0%, rgba(255, 255, 255, 0.98) 100%)',
     ].join(', '),
   }
 }
@@ -798,80 +786,93 @@ onMounted(() => {
             v-for="item in filteredKnowledgeBases"
             :key="item.id"
             type="button"
-            class="group relative overflow-hidden rounded-[1.75rem] border text-left transition hover:-translate-y-1 hover:shadow-[0_22px_50px_rgba(15,23,42,0.12)]"
+            class="group relative overflow-hidden rounded-[1.5rem] border text-left cursor-pointer transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/25"
             :class="selectedKnowledgeId === item.id
-              ? 'border-blue-200 bg-white shadow-[0_18px_45px_rgba(59,130,246,0.14)] dark:border-blue-900/70 dark:bg-gray-950'
-              : 'border-gray-200 bg-white shadow-[0_8px_24px_rgba(15,23,42,0.06)] hover:border-gray-300 dark:border-gray-800 dark:bg-gray-950 dark:hover:border-gray-700'"
+              ? 'border-slate-300 bg-white shadow-[0_16px_36px_rgba(15,23,42,0.08)] dark:border-gray-700 dark:bg-gray-950'
+              : 'border-gray-200 bg-white shadow-[0_8px_24px_rgba(15,23,42,0.05)] hover:border-gray-300 hover:shadow-[0_14px_28px_rgba(15,23,42,0.08)] dark:border-gray-800 dark:bg-gray-950 dark:hover:border-gray-700'"
+            :aria-pressed="selectedKnowledgeId === item.id"
             @click="openKnowledge(item)"
           >
-            <div class="relative h-full overflow-hidden rounded-[1.6rem]">
-              <div class="absolute inset-x-0 top-0 h-28 opacity-100" :style="getKnowledgeCoverStyle(item)"></div>
-              <div class="absolute inset-x-0 top-[5.4rem] h-px bg-white/70"></div>
-              <div class="absolute right-6 top-16 h-24 w-24 rounded-full bg-white/60 blur-3xl"></div>
+            <div class="relative h-full min-h-[17rem] overflow-hidden rounded-[1.4rem]">
+              <div class="absolute inset-x-0 top-0 h-24 opacity-100" :style="getKnowledgeCoverStyle(item)"></div>
+              <div class="absolute inset-x-0 top-24 h-px bg-slate-200/80 dark:bg-gray-800/80"></div>
+              <div class="absolute right-5 top-4 h-16 w-16 rounded-full bg-slate-200/35 blur-2xl dark:bg-white/5"></div>
 
-              <div class="relative flex h-full min-h-[18rem] flex-col p-5">
+              <div class="relative flex h-full flex-col p-5">
                 <div class="flex items-start justify-between gap-3">
-                  <div class="flex h-13 w-13 items-center justify-center rounded-[1.15rem] bg-white/92 text-base font-semibold text-slate-700 shadow-[0_10px_24px_rgba(15,23,42,0.08)] ring-1 ring-white/90 backdrop-blur">
-                    {{ getKnowledgeInitials(item.name) }}
+                  <div class="flex min-w-0 items-center gap-3">
+                    <div class="flex h-12 w-12 shrink-0 items-center justify-center rounded-[1rem] bg-white text-sm font-semibold text-slate-700 shadow-sm ring-1 ring-gray-200/80 dark:bg-gray-900 dark:text-gray-100 dark:ring-gray-700/80">
+                      {{ getKnowledgeInitials(item.name) }}
+                    </div>
+                    <div class="min-w-0">
+                      <div class="truncate text-[16px] font-semibold tracking-[-0.01em] text-slate-950 dark:text-gray-100">
+                        {{ item.name }}
+                      </div>
+                      <div class="mt-1 truncate text-[11px] text-slate-500 dark:text-gray-400">
+                        {{ item.id }}
+                      </div>
+                    </div>
                   </div>
-                  <div class="rounded-full bg-white/88 px-3 py-1.5 text-[11px] font-semibold text-slate-600 shadow-sm ring-1 ring-white/90 backdrop-blur">
+
+                  <div class="shrink-0 rounded-full border border-white/90 bg-white/95 px-2.5 py-1 text-[11px] font-medium text-slate-600 shadow-sm dark:border-gray-700/80 dark:bg-gray-900/95 dark:text-gray-300">
                     {{ formatRelativeTime(item.updated_at) }}
                   </div>
                 </div>
 
-                <div class="mt-9">
-                  <div class="truncate text-[17px] font-semibold tracking-[-0.01em] text-slate-950 dark:text-gray-100">
-                    {{ item.name }}
-                  </div>
-                  <div class="mt-1 truncate text-xs text-slate-500 dark:text-gray-400">
-                    {{ item.id }}
-                  </div>
-                </div>
-
-                <div class="mt-4 line-clamp-2 text-[15px] leading-7 text-slate-600 dark:text-gray-300">
+                <div class="mt-7 line-clamp-3 min-h-[5.25rem] text-[14px] leading-7 text-slate-600 dark:text-gray-300">
                   {{ item.description || t('common.noDescription') }}
                 </div>
 
-                <div class="mt-auto pt-6">
-                  <div class="flex items-center justify-between gap-3">
-                    <div class="flex items-center gap-3">
-                      <div class="relative h-12 w-12 shrink-0">
-                        <svg viewBox="0 0 40 40" class="h-12 w-12 -rotate-90">
-                          <circle cx="20" cy="20" r="16" fill="none" stroke="currentColor" stroke-width="3.25" class="text-slate-200 dark:text-gray-800" />
-                          <circle
-                            cx="20"
-                            cy="20"
-                            r="16"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="3.25"
-                            stroke-linecap="round"
-                            class="text-blue-500"
-                            :stroke-dasharray="`${getKnowledgeCompletion(item)} 100`"
-                            pathLength="100"
-                          />
+                <div class="mt-auto space-y-3 pt-5">
+                  <div class="grid grid-cols-2 gap-3">
+                    <div class="rounded-[1.1rem] border border-slate-200/90 bg-slate-50/90 px-3.5 py-3 dark:border-gray-800 dark:bg-gray-900/80">
+                      <div class="flex items-center gap-2 text-slate-500 dark:text-gray-400">
+                        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4">
+                          <path d="M4.75 4.75h10.5a1 1 0 0 1 1 1v8.5a1 1 0 0 1-1 1H4.75a1 1 0 0 1-1-1v-8.5a1 1 0 0 1 1-1Z" stroke-linejoin="round" />
+                          <path d="M7.25 4.75V3.5m5.5 1.25V3.5" stroke-linecap="round" />
                         </svg>
-                        <span class="absolute inset-0 flex items-center justify-center text-[11px] font-semibold text-slate-700 dark:text-gray-200">
-                          {{ getKnowledgeCompletion(item) }}
-                        </span>
+                        <span class="text-[11px] font-medium uppercase tracking-[0.12em]">文件</span>
                       </div>
-                      <div>
-                        <div class="text-[11px] font-medium uppercase tracking-[0.14em] text-slate-400 dark:text-gray-500">
-                          Score
-                        </div>
-                        <div class="mt-1 text-sm font-medium text-slate-700 dark:text-gray-200">
-                          完善度
-                        </div>
+                      <div class="mt-2 text-lg font-semibold text-slate-900 dark:text-gray-100">
+                        {{ getKnowledgeFileCount(item.id) }}
+                      </div>
+                      <div class="mt-1 text-xs text-slate-500 dark:text-gray-400">
+                        已关联资料
                       </div>
                     </div>
 
-                    <div class="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 shadow-sm dark:border-gray-800 dark:bg-gray-900 dark:text-gray-200">
-                      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4 text-slate-500 dark:text-gray-400">
-                        <path d="M4.75 4.75h10.5a1 1 0 0 1 1 1v8.5a1 1 0 0 1-1 1H4.75a1 1 0 0 1-1-1v-8.5a1 1 0 0 1 1-1Z" stroke-linejoin="round" />
-                        <path d="M7.25 4.75V3.5m5.5 1.25V3.5" stroke-linecap="round" />
-                      </svg>
-                      <span>{{ getKnowledgeFileCount(item.id) }} 个文件</span>
+                    <div class="rounded-[1.1rem] border border-slate-200/90 bg-slate-50/90 px-3.5 py-3 dark:border-gray-800 dark:bg-gray-900/80">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-[11px] font-medium uppercase tracking-[0.12em] text-slate-500 dark:text-gray-400">
+                          完善度
+                        </span>
+                        <span class="text-sm font-semibold text-slate-800 dark:text-gray-200">
+                          {{ getKnowledgeCompletion(item) }}%
+                        </span>
+                      </div>
+                      <div class="mt-2 h-2 overflow-hidden rounded-full bg-slate-200 dark:bg-gray-800">
+                        <div
+                          class="h-full rounded-full bg-blue-500 transition-all duration-300 dark:bg-blue-400"
+                          :style="{ width: `${getKnowledgeCompletion(item)}%` }"
+                        ></div>
+                      </div>
+                      <div class="mt-2 text-xs text-slate-500 dark:text-gray-400">
+                        描述与文件覆盖
+                      </div>
                     </div>
+                  </div>
+
+                  <div class="flex items-center justify-between gap-3 border-t border-slate-200/80 pt-3 text-sm dark:border-gray-800">
+                    <div class="inline-flex items-center gap-2 text-slate-600 dark:text-gray-300">
+                      <span
+                        class="h-2 w-2 rounded-full"
+                        :class="selectedKnowledgeId === item.id ? 'bg-blue-500' : 'bg-slate-300 dark:bg-gray-600'"
+                      ></span>
+                      <span>{{ selectedKnowledgeId === item.id ? '当前查看中' : '点击查看详情' }}</span>
+                    </div>
+                    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4 text-slate-400 transition-transform duration-200 group-hover:translate-x-0.5 dark:text-gray-500">
+                      <path d="m8 5 5 5-5 5" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
                   </div>
                 </div>
               </div>

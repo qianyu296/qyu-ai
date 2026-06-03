@@ -53,12 +53,8 @@ type ToggleKey =
 const authStore = useAuthStore()
 const props = withDefaults(defineProps<{
   tab?: string
-  modelMode?: 'list' | 'create' | 'edit'
-  modelId?: string
 }>(), {
   tab: '',
-  modelMode: 'list',
-  modelId: '',
 })
 const { route, router, replaceWithCurrentRedirect } = useRedirectNavigation('/')
 const { t } = useI18n()
@@ -2064,8 +2060,6 @@ watch(
           v-else-if="selectedTab === 'models'"
           class="h-full"
           embedded
-          :mode="modelMode"
-          :model-id="modelId"
         />
 
         <McpView
