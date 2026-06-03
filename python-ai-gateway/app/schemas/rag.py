@@ -13,8 +13,6 @@ class RagRuntimeConfig(BaseModel):
     collection_name: str = Field(default="rag_document_chunk", alias="collectionName")
     embedding_engine: str = Field(default="openai", alias="embeddingEngine")
     embedding_model: str = Field(default="text-embedding-3-small", alias="embeddingModel")
-    embedding_base_url: str = Field(default="", alias="embeddingBaseUrl")
-    embedding_api_key: str = Field(default="", alias="embeddingApiKey")
     openai_config: dict[str, Any] = Field(default_factory=dict, alias="openaiConfig")
     gateway_openai_config: dict[str, Any] = Field(default_factory=dict, alias="gatewayOpenaiConfig")
     qdrant_url: str = Field(default="", alias="qdrantUrl")
