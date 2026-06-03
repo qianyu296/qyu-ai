@@ -15,7 +15,6 @@ from app.services.llamaindex_rag_service import LlamaIndexRagService
 
 try:
     from llama_index.core import StorageContext, VectorStoreIndex
-    from llama_index.core.embeddings import MockEmbedding
     from llama_index.core.schema import TextNode
     from llama_index.core.vector_stores import MetadataFilter, MetadataFilters
 
@@ -23,7 +22,6 @@ try:
 except Exception as exception:  # pragma: no cover
     StorageContext = None  # type: ignore[assignment]
     VectorStoreIndex = None  # type: ignore[assignment]
-    MockEmbedding = None  # type: ignore[assignment]
     TextNode = None  # type: ignore[assignment]
     MetadataFilter = None  # type: ignore[assignment]
     MetadataFilters = None  # type: ignore[assignment]
@@ -54,7 +52,7 @@ class LlamaIndexSessionMemoryService:
         nodes: list[TextNode] = []
         items: list[dict[str, Any]] = []
         for message in request.messages:
-            node = self._build_node(request, message, request.runtime.embedding_model)
+            node = self._build_node(request, message)
             if node is None:
                 continue
             nodes.append(node)
@@ -203,7 +201,6 @@ class LlamaIndexSessionMemoryService:
         self,
         request: SessionMemoryIndexRequest,
         message: SessionMemoryIndexItem,
-        embedding_model: str,
     ) -> TextNode | None:
         content = message.content.strip()
         role = message.role.strip()
