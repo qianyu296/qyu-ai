@@ -452,6 +452,12 @@ def test_settings_load_async_task_polling_options(monkeypatch: pytest.MonkeyPatc
     assert settings.async_task_poll_interval_seconds == 5
 
 
+def test_settings_default_mcp_config_path() -> None:
+    settings = get_settings()
+
+    assert settings.mcp_config_path == "mcp_config.json"
+
+
 def test_internal_context_assemble_keeps_small_session_uncompressed() -> None:
     client = TestClient(app)
 
