@@ -254,6 +254,35 @@ def test_internal_rag_delete_is_idempotent_when_collection_missing() -> None:
     assert payload["collectionMissing"] is True
 
 
+def test_internal_rag_embedding_test_with_mock_engine() -> None:
+    client = TestClient(app)
+    runtime = {
+        "provider": "qdrant",
+        "enabled": True,
+        "collectionName": "rag_embedding_test",
+        "embeddingEngine": "mock",
+        "embeddingModel": "mock-embedding",
+        "qdrantUrl": ":memory:",
+        "qdrantApiKey": "",
+    }
+
+    response = client.post(
+        "/internal/rag/embedding-test",
+        json={
+            "userId": "user_1",
+            "sampleText": "diagnostics probe",
+            "runtime": runtime,
+        },
+    )
+
+    payload = response.json()
+    assert response.status_code == 200
+    assert payload["success"] is True
+    assert payload["message"] == "Embedding 连接测试成功"
+    assert payload["model"] == "mock-embedding"
+    assert payload["vectorDimension"] == 128
+
+
 def test_internal_session_memory_index_query_purge_round_trip() -> None:
     client = TestClient(app)
     runtime = {

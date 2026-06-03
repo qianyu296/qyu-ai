@@ -3,7 +3,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.core.security import require_internal_token
-from app.schemas.rag import RagDeleteFileRequest, RagIndexFileRequest, RagQueryRequest
+from app.schemas.rag import RagDeleteFileRequest, RagEmbeddingTestRequest, RagIndexFileRequest, RagQueryRequest
 from app.services.llamaindex_rag_service import LlamaIndexRagService
 
 router = APIRouter(dependencies=[Depends(require_internal_token)])
@@ -62,6 +62,25 @@ async def query_rag(request: RagQueryRequest) -> dict:
                     "message": str(exception),
                     "type": "internal_rag_error",
                     "code": "rag_query_failed",
+                }
+            },
+        ) from exception
+
+
+@router.post("/rag/embedding-test")
+async def test_rag_embedding(request: RagEmbeddingTestRequest) -> dict:
+    """Test embedding connectivity using Python-side runtime resolution."""
+    try:
+        return LlamaIndexRagService().test_embedding_connection(request)
+    except Exception as exception:
+        logger.exception("Internal RAG embedding-test failed")
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "error": {
+                    "message": str(exception),
+                    "type": "internal_rag_error",
+                    "code": "rag_embedding_test_failed",
                 }
             },
         ) from exception

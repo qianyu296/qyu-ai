@@ -59,3 +59,13 @@ class RagQueryRequest(BaseModel):
     runtime: RagRuntimeConfig
 
     model_config = ConfigDict(populate_by_name=True)
+
+
+class RagEmbeddingTestRequest(BaseModel):
+    """Internal request for testing embedding connectivity through Python."""
+
+    user_id: str | None = Field(default=None, alias="userId")
+    sample_text: str = Field(default="", alias="sampleText")
+    runtime: RagRuntimeConfig
+
+    model_config = ConfigDict(populate_by_name=True)

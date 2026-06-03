@@ -8,7 +8,13 @@ from uuid import uuid4
 import httpx
 from qdrant_client import QdrantClient, models as qdrant_models
 
-from app.schemas.rag import RagDeleteFileRequest, RagIndexFileRequest, RagQueryRequest, RagRuntimeConfig
+from app.schemas.rag import (
+    RagDeleteFileRequest,
+    RagEmbeddingTestRequest,
+    RagIndexFileRequest,
+    RagQueryRequest,
+    RagRuntimeConfig,
+)
 
 try:
     from llama_index.core import Document, StorageContext, VectorStoreIndex
@@ -280,6 +286,32 @@ class LlamaIndexRagService:
             "collectionName": collection_name,
             "items": items,
         }
+
+    def test_embedding_connection(self, request: RagEmbeddingTestRequest) -> dict[str, Any]:
+        self._ensure_available()
+        probe_text = request.sample_text.strip() or "Embedding connectivity probe"
+        runtime = request.runtime
+        response = {
+            "success": False,
+            "message": "",
+            "sourceType": "python_runtime",
+            "resolvedBaseUrl": runtime.embedding_base_url.strip(),
+            "upstreamId": "",
+            "upstreamName": "",
+            "model": runtime.embedding_model.strip() or "text-embedding-3-small",
+            "vectorDimension": None,
+        }
+        try:
+            embed_model = self._embed_model(runtime)
+            vector = embed_model.get_text_embedding(probe_text)
+            response["success"] = True
+            response["message"] = "Embedding 连接测试成功"
+            response["vectorDimension"] = len(vector or [])
+            return response
+        except Exception as exception:
+            response["success"] = False
+            response["message"] = str(exception)
+            return response
 
     def _build_nodes(
         self,
