@@ -61,8 +61,13 @@ Java 会把聊天请求中的 `files` 等业务元数据随请求转发给网关
 
 阶段 4/5 计划把会话记忆、上下文压缩、RAG 检索增强和滑动窗口历史读取迁到 Python AI Gateway，并优先使用 LlamaIndex 实现。Java 继续负责会话历史、知识库权限和摘要元数据持久化；Python 负责运行时 token 预算、短期窗口、长期摘要、retriever/rerank、citation 和最终 messages 组装。
 
-当前已落地阶段 4 的内部协议骨架：Java 调用 `POST /internal/context/assemble`，把已校验的最近历史窗口、当前输入、模型上下文窗口、预留输出/工具/RAG/system 预算、已有摘要元数据和知识库选择传给 Python。Python 返回最终 `messages`、`contextStatus`、`memoryPatch`、`knowledgeContext` 和 `historyPageRequest`。这一步先使用确定性预算估算和最近窗口选择，避免继续扩展 Java 手写压缩触发逻辑；后续 LlamaIndex Memory、Retriever、Reranker、Citation 和 Redis cache 会接入 `ContextOrchestrator`，不改变 Java 与前端事件协议。
+当前阶段 4 主链路已经落地：Java 调用 `POST /internal/context/assemble`，把已校验的最近历史窗口、当前输入、模型上下文窗口、预留输出/工具/RAG/system 预算、已有摘要元数据和知识库选择传给 Python。Python 当前已经统一负责最终 `messages`、`contextStatus`、`memoryPatch`、`knowledgeContext` 和 `historyPageRequest` 组装，并实际承接确定性预算估算、最近窗口选择、LlamaIndex Memory、RAG retriever/postprocess/citation 以及 Redis cache 读写。Java 侧只保留授权历史读取、知识库权限、持久化、前端兼容映射和必要 fallback，不再继续扩展旧的手写压缩触发逻辑。
+
+当前事件契约已经收敛出两类边界：
+
+- `session_memory_*` 这一组前端事件字段已经从 Java 前端事件透传、Python `contextStatus` 输出和前端类型声明层移除，不再属于当前前端兼容事件边界；但 Python 内部 session memory 运行时仍保留。
+- `query_rewrite_status`、`rag_retriever_provider`、`knowledge_context.retriever_provider`、`rerank_provider`、`postprocess_provider` 仍被 Python/Java 运行时与双端测试共同依赖，当前仍属于阶段 4 的高风险遥测契约字段，不应按低风险清理项直接删除。
 
 该方向会替换旧的手写会话压缩逻辑。压缩触发必须基于模型上下文窗口、预留输出预算、RAG/工具预算和真实 token 估算，不能再按固定消息数或粗略字符数触发。详细方案见 `java-backend/docs/FastAPI_AI网关迁移方案.md` 的阶段 4/5。
 
-后续会引入 Redis / Redis Stack 作为记忆加速层：缓存热会话窗口、LlamaIndex memory 状态、长期用户记忆向量索引和短 TTL 的上下文组装结果。Redis 只作为可重建的加速层和派生记忆层；完整聊天记录、权限、文件和知识库元数据仍以 Java 后端和数据库为准。
+Redis / Redis Stack 已作为阶段 4 的记忆加速层接入：当前用于缓存热会话窗口、LlamaIndex memory 状态和短 TTL 的上下文组装结果。Redis 仍只作为可重建的加速层和派生记忆层；完整聊天记录、权限、文件和知识库元数据仍以 Java 后端和数据库为准。长期用户记忆向量索引、以及是否继续引入更完整的 LlamaIndex `QueryEngine` / reranker，仍属于后续增强项，不作为当前主链路是否完成的判定条件。
