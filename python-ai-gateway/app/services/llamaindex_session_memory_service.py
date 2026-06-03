@@ -226,7 +226,7 @@ class LlamaIndexSessionMemoryService:
             "message_ts": message.message_ts,
             "content_hash": content_hash,
             "embedding_ref": embedding_ref,
-            "embedding_model": embedding_model.strip() or "text-embedding-3-small",
+            "embedding_model": self.rag_service.resolve_embedding_model(request.runtime),
         }
         metadata.update(self.rag_service._safe_metadata(message.metadata))
         return TextNode(id_=embedding_ref, text=content, metadata=metadata)

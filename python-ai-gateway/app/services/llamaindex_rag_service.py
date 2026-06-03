@@ -15,6 +15,7 @@ from app.schemas.rag import (
     RagQueryRequest,
     RagRuntimeConfig,
 )
+from app.services.rag_runtime_resolver import RagRuntimeResolver
 
 try:
     from llama_index.core import Document, StorageContext, VectorStoreIndex
@@ -128,6 +129,9 @@ class LlamaIndexRagService:
     """Python-side LlamaIndex runtime for chunking, indexing, and retrieval."""
 
     _client_cache: dict[str, QdrantClient] = {}
+
+    def __init__(self, runtime_resolver: RagRuntimeResolver | None = None) -> None:
+        self.runtime_resolver = runtime_resolver or RagRuntimeResolver()
 
     def index_file(self, request: RagIndexFileRequest) -> dict[str, Any]:
         self._ensure_available()
@@ -291,27 +295,31 @@ class LlamaIndexRagService:
         self._ensure_available()
         probe_text = request.sample_text.strip() or "Embedding connectivity probe"
         runtime = request.runtime
-        response = {
-            "success": False,
-            "message": "",
-            "sourceType": "python_runtime",
-            "resolvedBaseUrl": runtime.embedding_base_url.strip(),
-            "upstreamId": "",
-            "upstreamName": "",
-            "model": runtime.embedding_model.strip() or "text-embedding-3-small",
-            "vectorDimension": None,
-        }
         try:
+            resolved = self.runtime_resolver.resolve(runtime) if runtime.embedding_engine.strip().lower() == "openai" else None
             embed_model = self._embed_model(runtime)
             vector = embed_model.get_text_embedding(probe_text)
-            response["success"] = True
-            response["message"] = "Embedding 连接测试成功"
-            response["vectorDimension"] = len(vector or [])
-            return response
+            return {
+                "success": True,
+                "message": "Embedding 连接测试成功",
+                "sourceType": "python_runtime" if resolved is None else resolved.source_type,
+                "resolvedBaseUrl": "" if resolved is None else resolved.base_url,
+                "upstreamId": "" if resolved is None else resolved.upstream_id,
+                "upstreamName": "" if resolved is None else resolved.upstream_name,
+                "model": self.resolve_embedding_model(runtime) if resolved is None else resolved.model_name,
+                "vectorDimension": len(vector or []),
+            }
         except Exception as exception:
-            response["success"] = False
-            response["message"] = str(exception)
-            return response
+            return {
+                "success": False,
+                "message": str(exception),
+                "sourceType": "python_runtime",
+                "resolvedBaseUrl": "",
+                "upstreamId": "",
+                "upstreamName": "",
+                "model": self.resolve_embedding_model(runtime),
+                "vectorDimension": None,
+            }
 
     def _build_nodes(
         self,
@@ -466,16 +474,13 @@ class LlamaIndexRagService:
             return MockEmbedding(embed_dim=128)
         if engine != "openai":
             raise ValueError(f"暂不支持的 embedding engine: {runtime.embedding_engine}")
-        if not runtime.embedding_api_key.strip():
-            raise ValueError("Embedding API Key 不能为空")
-        if not runtime.embedding_base_url.strip():
-            raise ValueError("Embedding Base URL 不能为空")
-        base_url = runtime.embedding_base_url.strip()
+        resolved = self.runtime_resolver.resolve(runtime)
+        base_url = resolved.base_url
         parsed = urlparse(base_url)
         trust_env = parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
         return OpenAICompatibleEmbedding(
-            model_name=runtime.embedding_model.strip() or "text-embedding-3-small",
-            api_key=runtime.embedding_api_key.strip(),
+            model_name=resolved.model_name,
+            api_key=resolved.api_key,
             api_base=base_url,
             timeout_seconds=60.0,
             trust_env=trust_env,
@@ -483,10 +488,13 @@ class LlamaIndexRagService:
 
     def _resolve_collection_name(self, runtime: RagRuntimeConfig) -> str:
         base_name = runtime.collection_name.strip() or "rag_document_chunk"
-        suffix = self._collection_model_suffix(runtime.embedding_model)
+        suffix = self._collection_model_suffix(self.resolve_embedding_model(runtime))
         if not suffix or base_name.endswith("_" + suffix):
             return base_name
         return base_name + "_" + suffix
+
+    def resolve_embedding_model(self, runtime: RagRuntimeConfig) -> str:
+        return self.runtime_resolver.resolve_model_name(runtime)
 
     def _collection_model_suffix(self, embedding_model: str) -> str:
         value = embedding_model.strip()

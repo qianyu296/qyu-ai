@@ -4,7 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class RagRuntimeConfig(BaseModel):
-    """Runtime config resolved by Java and passed to Python RAG services."""
+    """Runtime config passed by Java to Python RAG services."""
 
     provider: str = "qdrant"
     enabled: bool = True
@@ -15,6 +15,8 @@ class RagRuntimeConfig(BaseModel):
     embedding_model: str = Field(default="text-embedding-3-small", alias="embeddingModel")
     embedding_base_url: str = Field(default="", alias="embeddingBaseUrl")
     embedding_api_key: str = Field(default="", alias="embeddingApiKey")
+    openai_config: dict[str, Any] = Field(default_factory=dict, alias="openaiConfig")
+    gateway_openai_config: dict[str, Any] = Field(default_factory=dict, alias="gatewayOpenaiConfig")
     qdrant_url: str = Field(default="", alias="qdrantUrl")
     qdrant_api_key: str = Field(default="", alias="qdrantApiKey")
 
