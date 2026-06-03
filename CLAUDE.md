@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-My Open GPT (qyu-ai) is a ChatGPT-like web application with a four-module architecture, progressively migrating from an Open WebUI fork to a custom stack.
+My Open GPT (qyu-ai) is a ChatGPT-like web application with a three-module architecture, progressively migrating from an Open WebUI fork to a custom stack.
 
 ## Architecture
 
@@ -24,7 +24,7 @@ Browser → vue-frontend (port 5173)
 - **java-backend** is the system of record for all business data (MySQL). It handles auth, file storage, model registry, chat persistence.
 - **python-ai-gateway** is stateless for business data. It receives `base_url` and `api_key` per-request from Java. Two engine modes: `httpx` (direct) and `langchain` (LangChain-based), switchable via `AI_GATEWAY_ENGINE`.
 - **vue-frontend** communicates exclusively with java-backend. Never talks to the gateway directly.
-- **langchain_mcp_terminal_agent** (removed) was a standalone prototype; its MCP agent logic now lives in `python-ai-gateway/app/services/mcp_agent.py`.
+- **python-ai-gateway** now directly owns the MCP agent loop in `python-ai-gateway/app/services/mcp_agent.py`; the earlier standalone prototype no longer exists in this repository.
 
 ## Module Commands
 
