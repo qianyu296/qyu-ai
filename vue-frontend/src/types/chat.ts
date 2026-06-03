@@ -85,6 +85,68 @@ export interface ChatContextStatus {
   compression_planned?: boolean
   tokenizer?: string
   used_percent: number
+  raw_history_tokens_before?: number
+  raw_history_tokens_after?: number
+  compressed_tokens?: number
+  compression_ratio?: number
+  compression_reason?: string
+  covered_message_ids?: string[]
+  history_tokens?: number
+  summary_tokens?: number
+  memory_budget_status?: string
+  memory_truncated?: boolean
+  rag_tokens?: number
+  rag_budget_tokens?: number
+  non_rag_budget_tokens?: number
+  non_rag_used_tokens?: number
+  rag_provider?: string
+  rag_status?: string
+  rag_error?: unknown
+  query_rewrite_status?: string
+  rewritten_query?: string
+  rerank_status?: string
+  rerank_provider?: string
+  selected_rag_items?: number
+  retrieval_query?: string
+  rag_retrieval_status?: string
+  rag_retriever_provider?: string
+  rag_retriever_status?: string
+  rag_retriever_items?: number
+  rag_truncated_items?: number
+  rag_dropped_items?: number
+  rag_budget_status?: string
+  postprocess_provider?: string
+  postprocess_status?: string
+  merged_rag_items?: number
+  window_expanded_rag_items?: number
+  tool_tokens_reserved?: number
+  session_memory_provider?: string
+  session_memory_status?: string
+  session_memory_scope?: string
+  session_memory_items?: number
+  session_memory_tokens?: number
+  session_memory_budget_status?: string
+  session_memory_score_threshold?: number
+  session_memory_error?: unknown
+  history_page_need_more?: boolean
+  memory_provider?: string
+  memory_status?: string
+  memory_algorithm?: string
+  memory_error?: unknown
+  memory_cache?: ChatContextCacheStatus
+  recent_window_cache?: ChatContextCacheStatus
+  orchestrator?: string
+}
+
+export interface ChatContextCacheStatus {
+  provider?: string
+  status?: string
+  hit?: boolean
+  reads?: number
+  writes?: number
+  rebuilds?: number
+  write_status?: string
+  error?: unknown
 }
 
 export interface ChatCompressionEvent {

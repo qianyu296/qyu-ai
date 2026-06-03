@@ -139,14 +139,40 @@ export interface KnowledgeContextSource {
   score: number | null
   content_preview: string
   embedding_ref: string | null
+  rerank_score?: number | null
+  lexical_score?: number | null
+  similarity_cutoff?: number | null
+  retriever_provider?: string
+  retriever_score?: number | null
+  truncated?: boolean
+  merged_embedding_refs?: string[]
+  postprocessed?: string
+  metadata_window_key?: string
 }
 
 export interface KnowledgeContextEvent {
-  status: 'hit' | 'miss' | 'error'
+  status: 'hit' | 'miss' | 'error' | 'python'
   query: string
-  knowledge_ids: string[]
-  result_count: number
+  knowledge_ids?: string[]
+  result_count?: number
+  citations?: Array<Record<string, unknown>>
   items: KnowledgeContextSource[]
+  rewritten_query?: string
+  query_rewrite_status?: string
+  rerank_status?: string
+  rerank_provider?: string
+  retriever_provider?: string
+  retriever_status?: string
+  retriever_items?: number
+  selected_rag_items?: number
+  truncated_items?: number
+  dropped_items?: number
+  budget_status?: string
+  postprocess_provider?: string
+  postprocess_status?: string
+  merged_items?: number
+  window_expanded_items?: number
+  error?: unknown
 }
 
 export interface UpdateRetrievalConfigRequest {
