@@ -154,9 +154,10 @@ class ApiClient {
 export const apiClient = new ApiClient()
 
 // 通用的 fetchWithSSE：用于流式聊天补全
-// 返回 ReadableStream，调用方自行逐行解析
+// 返回 Response，调用方自行读取 text/event-stream
 export async function fetchChatCompletion(
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  signal?: AbortSignal
 ): Promise<Response> {
   const token = localStorage.getItem('token')
   const response = await fetch('/api/chat/completions', {
@@ -167,11 +168,11 @@ export async function fetchChatCompletion(
     },
     body: JSON.stringify(body),
     credentials: 'include',
+    signal,
   })
 
   if (response.status === 401) {
     localStorage.removeItem('token')
-    window.location.href = '/auth/signin'
     throw new Error('Unauthorized')
   }
 
@@ -265,7 +266,17 @@ export const authApi = {
 
 ```ts
 import { apiClient, fetchChatCompletion } from './client'
-import type { Chat, ChatListItem, NewChatResponse, SaveChatRequest, ChatCompletionRequest, ChatTag, ChatFolder } from '@/types'
+import type {
+  Chat,
+  ChatCompletionRequest,
+  ChatContextStatus,
+  ChatFolder,
+  ChatMessagesPageResponse,
+  ChatListItem,
+  ChatTag,
+  NewChatResponse,
+  SaveChatRequest,
+} from '@/types'
 
 export const chatApi = {
   // 列表
@@ -292,6 +303,40 @@ export const chatApi = {
   // 单个会话
   get(chatId: string): Promise<Chat> {
     return apiClient.get(`/chats/${chatId}`)
+  },
+
+  getMessages(chatId: string, before?: number | null, limit = 30): Promise<ChatMessagesPageResponse> {
+    return apiClient.get(`/chats/${chatId}/messages`, {
+      ...(before ? { before } : {}),
+      limit,
+    })
+  },
+
+  getContextStatus(body: {
+    chat_id: string
+    model: string
+    params?: Record<string, unknown>
+    messages?: Array<{ role: string; content: string }>
+    id?: string
+    parent_id?: string | null
+    user_message?: {
+      id: string
+      role: 'user'
+      content: string
+      parentId: string | null
+      childrenIds: string[]
+    }
+  }): Promise<ChatContextStatus> {
+    return apiClient.chatPost('/chat/context/status', body)
+  },
+
+  completed(body: {
+    model: string
+    chat_id: string
+    id: string
+    messages?: Array<Record<string, unknown>>
+  }): Promise<{ success: boolean; chatId: string; id: string; title?: string; updatedAt?: number }> {
+    return apiClient.chatPost('/chat/completed', body)
   },
 
   create(body: SaveChatRequest): Promise<NewChatResponse> {
@@ -365,8 +410,8 @@ export const chatApi = {
   },
 
   // 聊天补全（流式）
-  sendMessage(body: ChatCompletionRequest): Promise<Response> {
-    return fetchChatCompletion(body as unknown as Record<string, unknown>)
+  sendMessage(body: ChatCompletionRequest, signal?: AbortSignal): Promise<Response> {
+    return fetchChatCompletion(body as unknown as Record<string, unknown>, signal)
   },
 }
 ```
