@@ -189,6 +189,7 @@ export interface CreateModelRequest {
 
 ```ts
 import type { Model } from './model'
+import type { KnowledgeContextEvent } from './knowledge'
 
 // 消息角色
 export type MessageRole = 'user' | 'assistant' | 'system' | 'tool'
@@ -248,6 +249,7 @@ export interface Chat {
   models: string[]
   system: string
   params: Record<string, unknown>
+  filter_ids?: string[]
   history: ChatHistory
   messages: FlatMessage[]        // 扁平消息列表
   tags: ChatTag[]
@@ -259,6 +261,95 @@ export interface Chat {
   archived?: boolean
   created_at?: number
   updated_at?: number
+  has_more_messages?: boolean
+  next_messages_before?: number | null
+}
+
+export interface ChatMessagesPageResponse {
+  items: FlatMessage[]
+  hasMore: boolean
+  nextBefore: number | null
+}
+
+export interface ChatContextStatus {
+  used_tokens: number
+  budget_tokens: number
+  dropped_messages: number
+  compressed: boolean
+  has_summary: boolean
+  compression_planned?: boolean
+  tokenizer?: string
+  used_percent: number
+  raw_history_tokens_before?: number
+  raw_history_tokens_after?: number
+  compressed_tokens?: number
+  compression_ratio?: number
+  compression_reason?: string
+  covered_message_ids?: string[]
+  history_tokens?: number
+  summary_tokens?: number
+  memory_budget_status?: string
+  memory_truncated?: boolean
+  rag_tokens?: number
+  rag_budget_tokens?: number
+  non_rag_budget_tokens?: number
+  non_rag_used_tokens?: number
+  rag_provider?: string
+  rag_status?: string
+  rag_error?: unknown
+  query_rewrite_status?: string
+  rewritten_query?: string
+  rerank_status?: string
+  rerank_provider?: string
+  selected_rag_items?: number
+  retrieval_query?: string
+  rag_retrieval_status?: string
+  rag_retriever_provider?: string
+  rag_retriever_status?: string
+  rag_retriever_items?: number
+  rag_truncated_items?: number
+  rag_dropped_items?: number
+  rag_budget_status?: string
+  postprocess_provider?: string
+  postprocess_status?: string
+  merged_rag_items?: number
+  window_expanded_rag_items?: number
+  tool_tokens_reserved?: number
+  session_memory_provider?: string
+  session_memory_status?: string
+  session_memory_scope?: string
+  session_memory_items?: number
+  session_memory_tokens?: number
+  session_memory_budget_status?: string
+  session_memory_score_threshold?: number
+  session_memory_error?: unknown
+  history_page_need_more?: boolean
+  memory_provider?: string
+  memory_status?: string
+  memory_algorithm?: string
+  memory_error?: unknown
+  memory_cache?: ChatContextCacheStatus
+  recent_window_cache?: ChatContextCacheStatus
+  orchestrator?: string
+}
+
+export interface ChatContextCacheStatus {
+  provider?: string
+  status?: string
+  hit?: boolean
+  reads?: number
+  writes?: number
+  rebuilds?: number
+  write_status?: string
+  error?: unknown
+}
+
+export interface ChatCompressionEvent {
+  status: 'compressing'
+  dropped_messages: number
+  used_tokens: number
+  budget_tokens: number
+  tokenizer?: string
 }
 
 // Chat 创建/更新请求
@@ -340,7 +431,10 @@ export interface ChatCompletionRequest {
     top_p?: number
     top_k?: number
     max_tokens?: number
+    reasoning_effort?: 'low' | 'medium' | 'high' | 'xhigh'
     stop?: string[]
+    knowledge_ids?: string[]
+    [key: string]: unknown
   }
   files?: ChatFile[]
   filter_ids?: string[]
@@ -376,6 +470,32 @@ export interface ChatCompletionRequest {
 
 // SSE 流式响应 delta
 export interface StreamDelta {
+  type?: 'mcp_tool_start' | 'mcp_tool_result' | string
+  category?: string
+  status?: string
+  message?: string
+  error_message?: string
+  error?: string | {
+    message?: string
+    type?: string
+    code?: string
+  }
+  server_id?: string
+  server_name?: string
+  tool_name?: string
+  polling_tool_name?: string
+  arguments?: Record<string, unknown>
+  result?: Record<string, unknown>
+  poll_count?: number
+  taskPending?: boolean
+  completed?: boolean
+  failed?: boolean
+  timed_out?: boolean
+  clear_card?: boolean
+  archived_file?: ChatFile
+  context_status?: ChatContextStatus
+  context_compression?: ChatCompressionEvent
+  knowledge_context?: KnowledgeContextEvent
   choices?: Array<{
     index: number
     delta: {
@@ -389,6 +509,58 @@ export interface StreamDelta {
     completion_tokens: number
     total_tokens: number
   }
+}
+```
+
+---
+
+## 文件：`src/types/knowledge.ts` — 知识库上下文事件
+
+```ts
+export interface KnowledgeContextSource {
+  source_id: string
+  knowledge_id: string | null
+  file_id: string | null
+  filename: string | null
+  chunk_start: number | null
+  chunk_end: number | null
+  score: number | null
+  content_preview: string
+  embedding_ref: string | null
+  rerank_score?: number | null
+  lexical_score?: number | null
+  similarity_cutoff?: number | null
+  retriever_provider?: string
+  retriever_score?: number | null
+  truncated?: boolean
+  merged_embedding_refs?: string[]
+  postprocessed?: string
+  metadata_window_key?: string
+}
+
+export interface KnowledgeContextEvent {
+  status: 'hit' | 'miss' | 'error' | 'python'
+  query: string
+  knowledge_ids?: string[]
+  result_count?: number
+  citations?: Array<Record<string, unknown>>
+  items: KnowledgeContextSource[]
+  rewritten_query?: string
+  query_rewrite_status?: string
+  rerank_status?: string
+  rerank_provider?: string
+  retriever_provider?: string
+  retriever_status?: string
+  retriever_items?: number
+  selected_rag_items?: number
+  truncated_items?: number
+  dropped_items?: number
+  budget_status?: string
+  postprocess_provider?: string
+  postprocess_status?: string
+  merged_items?: number
+  window_expanded_items?: number
+  error?: unknown
 }
 ```
 
