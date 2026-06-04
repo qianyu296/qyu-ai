@@ -117,10 +117,15 @@ function normalizeChatFile(file: unknown): ChatFile | null {
   if (!id) {
     return null
   }
+  const contentType = typeof record.content_type === 'string'
+    ? record.content_type
+    : typeof record.contentType === 'string'
+      ? record.contentType
+      : 'application/octet-stream'
   return {
     id,
     filename: typeof record.filename === 'string' ? record.filename : id,
-    content_type: typeof record.content_type === 'string' ? record.content_type : 'image/png',
+    content_type: contentType,
     size: typeof record.size === 'number' ? record.size : 0,
     url: typeof record.url === 'string' ? record.url : undefined,
     status: typeof record.status === 'string' ? record.status : undefined,
@@ -337,7 +342,7 @@ function toChatFile(file: FileRecord): ChatFile {
   return {
     id: file.id,
     filename: file.filename,
-    content_type: file.content_type,
+    content_type: file.content_type || file.contentType || 'application/octet-stream',
     size: file.size,
     url: file.url || getFileContentUrl(file.id),
     status: file.status,

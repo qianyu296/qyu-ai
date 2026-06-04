@@ -118,6 +118,31 @@ const isMcpImageGenerating = computed(() => {
 const isMcpImagePending = computed(() => {
   return mcpImageGeneration.value?.status === 'pending' || mcpImageGeneration.value?.taskPending === true
 })
+const isMcpImageFailed = computed(() => {
+  const state = mcpImageGeneration.value
+  return state?.failed === true
+    || state?.status === 'error'
+    || state?.status === 'timeout'
+    || state?.status === 'unavailable'
+    || state?.timed_out === true
+    || state?.timedOut === true
+})
+const hasMcpImageResult = computed(() => mcpImageRefs.value.length > 0)
+const mcpImageStageText = computed(() => {
+  if (isMcpImageFailed.value) {
+    return mcpImageGeneration.value?.error_message || mcpImageGeneration.value?.message || '图片处理失败，请重新发送'
+  }
+  const prompts = [
+    '图片正在生成中...',
+    '正在生成图片的路上...',
+    '正在铺开画面细节...',
+    '正在整理视觉层次...',
+    '正在等待图像结果...',
+    '马上就能看到图片了...',
+  ]
+  const pollCount = mcpImageGeneration.value?.pollCount ?? mcpImageGeneration.value?.poll_count ?? 0
+  return prompts[Math.abs(Number(pollCount) || 0) % prompts.length]
+})
 const showThinkingIndicator = computed(() => {
   return props.message.role === 'assistant'
     && !props.message.done
@@ -470,60 +495,39 @@ function closeImageCanvas() {
           v-if="showMcpImageCard"
           role="status"
           aria-live="polite"
-          class="mb-3 overflow-hidden rounded-xl border border-gray-200 bg-white text-sm text-gray-800 shadow-sm shadow-gray-950/5 dark:border-gray-800 dark:bg-gray-950/70 dark:text-gray-100"
+          class="mcp-image-card mb-3 max-w-[26rem] overflow-hidden rounded-lg border border-gray-200 bg-white text-sm text-gray-800 shadow-sm shadow-gray-950/5 dark:border-gray-800 dark:bg-gray-950/70 dark:text-gray-100"
+          :class="{
+            'mcp-image-card--active': isMcpImageGenerating || isMcpImagePending,
+            'mcp-image-card--error': isMcpImageFailed,
+          }"
         >
-          <div class="flex items-start gap-3 px-4 py-3">
-            <span
-              class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-              :class="isMcpImageGenerating ? 'bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-300' : (mcpImageGeneration?.status === 'unavailable' || isMcpImagePending) ? 'bg-amber-50 text-amber-600 dark:bg-amber-950/40 dark:text-amber-300' : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-300'"
-            >
-              <span v-if="isMcpImageGenerating" class="relative flex h-5 w-5 items-center justify-center">
-                <span class="absolute h-5 w-5 rounded-full border-2 border-current opacity-20"></span>
-                <span class="absolute h-5 w-5 animate-spin rounded-full border-2 border-transparent border-t-current"></span>
-              </span>
-              <svg v-else-if="mcpImageGeneration?.status === 'unavailable' || isMcpImagePending" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="h-5 w-5">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
-              </svg>
-              <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="h-5 w-5">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M20 6 9 17l-5-5" />
-              </svg>
+          <button
+            v-if="hasMcpImageResult"
+            type="button"
+            class="group/image mcp-image-stage mcp-image-stage--result block w-full overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
+            @click="openImageCanvas(mcpImageRefs[0], 'MCP 生成图片')"
+          >
+            <img :src="mcpImageRefs[0]" alt="MCP 生成图片" class="mcp-image-output" loading="lazy" />
+            <span class="mcp-image-open-hint">
+              打开画布
             </span>
-
-            <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <p class="font-medium leading-6">
-                  {{ isMcpImageGenerating ? '正在生成图片' : mcpImageGeneration?.status === 'unavailable' ? '未找到可用图像 MCP 工具' : isMcpImagePending ? '生成结果待返回' : '图片生成完成' }}
-                </p>
-                <span
-                  v-if="mcpImageGeneration?.pollCount"
-                  class="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-500 dark:bg-gray-800 dark:text-gray-300"
-                >
-                  轮询 {{ mcpImageGeneration.pollCount }} 次
-                </span>
-              </div>
-              <p class="mt-0.5 line-clamp-2 text-xs leading-5 text-gray-500 dark:text-gray-400">
-                {{ mcpImageGeneration?.message || (mcpImageGeneration?.toolName ? `${mcpImageGeneration.serverName || 'MCP'} / ${mcpImageGeneration.toolName}` : '等待 MCP 工具返回图像结果') }}
-              </p>
-            </div>
-          </div>
+          </button>
 
           <div
-            v-if="mcpImageRefs.length"
-            class="grid gap-2 border-t border-gray-100 bg-gray-50/70 p-3 dark:border-gray-800 dark:bg-gray-900/40"
-            :class="mcpImageRefs.length === 1 ? 'grid-cols-1' : 'grid-cols-2'"
+            v-else
+            class="mcp-image-stage"
           >
-            <button
-              v-for="(imageRef, imageIndex) in mcpImageRefs"
-              :key="`${imageRef}-${imageIndex}`"
-              type="button"
-              class="group/image relative block overflow-hidden rounded-lg bg-white text-left ring-1 ring-gray-200 transition hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:bg-gray-950 dark:ring-gray-800"
-              @click="openImageCanvas(imageRef, 'MCP 生成图片')"
-            >
-              <img :src="imageRef" alt="MCP 生成图片" class="max-h-80 w-full object-contain" loading="lazy" />
-              <span class="absolute bottom-2 right-2 rounded-full bg-white/90 px-2.5 py-1 text-[11px] font-medium text-gray-700 opacity-0 shadow-sm ring-1 ring-gray-200 backdrop-blur transition group-hover/image:opacity-100 dark:bg-gray-950/90 dark:text-gray-200 dark:ring-gray-800">
-                打开画布
-              </span>
-            </button>
+            <div class="mcp-image-dots"></div>
+            <div class="mcp-image-focus"></div>
+            <div class="mcp-image-scan"></div>
+            <Transition name="mcp-image-text" mode="out-in">
+              <div
+                :key="mcpImageStageText"
+                class="mcp-image-stage-label"
+              >
+                {{ mcpImageStageText }}
+              </div>
+            </Transition>
           </div>
         </div>
 
@@ -708,3 +712,294 @@ function closeImageCanvas() {
     @close="closeImageCanvas"
   />
 </template>
+
+<style scoped>
+.mcp-image-card {
+  isolation: isolate;
+}
+
+.mcp-image-stage {
+  position: relative;
+  min-height: 18rem;
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  --mcp-dot-idle: rgba(71, 85, 105, 0.16);
+  --mcp-dot-active: rgba(71, 85, 105, 0.58);
+  --mcp-dot-glow: rgba(15, 23, 42, 0.12);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.94), rgba(249, 250, 251, 0.96)),
+    rgb(249 250 251);
+}
+
+.mcp-image-stage--result {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgb(248 250 252);
+}
+
+.mcp-image-output {
+  height: 100%;
+  width: 100%;
+  object-fit: contain;
+  transition: transform 180ms ease, opacity 180ms ease;
+}
+
+.mcp-image-stage--result:hover .mcp-image-output {
+  transform: scale(1.01);
+}
+
+.mcp-image-open-hint {
+  position: absolute;
+  right: 0.75rem;
+  bottom: 0.75rem;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.9);
+  padding: 0.25rem 0.625rem;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1rem;
+  color: rgb(55 65 81);
+  opacity: 0;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.1);
+  backdrop-filter: blur(10px);
+  transition: opacity 160ms ease, transform 160ms ease;
+  transform: translateY(0.25rem);
+}
+
+.mcp-image-stage--result:hover .mcp-image-open-hint,
+.mcp-image-stage--result:focus-visible .mcp-image-open-hint {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.mcp-image-dots {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(circle, var(--mcp-dot-idle) 0 1.25px, transparent 1.35px);
+  background-position: center;
+  background-size: 18px 18px;
+  mask-image: radial-gradient(circle at center, black 0 46%, rgba(0, 0, 0, 0.5) 58%, transparent 76%);
+}
+
+.mcp-image-dots::before,
+.mcp-image-dots::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+  background-image: radial-gradient(circle, var(--mcp-dot-active) 0 1.25px, transparent 1.35px);
+  background-position: center;
+  background-size: 18px 18px;
+  opacity: 0;
+  mask-image: linear-gradient(90deg, transparent 0%, black 42%, black 58%, transparent 100%);
+  mask-repeat: no-repeat;
+  mask-size: 42% 100%;
+  will-change: opacity, mask-position;
+}
+
+.mcp-image-dots::before {
+  animation: mcp-image-dot-sweep-ltr 6.8s ease-in-out infinite;
+}
+
+.mcp-image-dots::after {
+  animation: mcp-image-dot-sweep-rtl 8.2s ease-in-out 1.6s infinite;
+}
+
+.mcp-image-focus {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(circle, var(--mcp-dot-active) 0 1.25px, transparent 1.35px);
+  background-position: center;
+  background-size: 18px 18px;
+  opacity: 0;
+  mask-image: linear-gradient(135deg, transparent 0%, black 43%, black 57%, transparent 100%);
+  mask-repeat: no-repeat;
+  mask-size: 50% 145%;
+  will-change: opacity, mask-position;
+  animation: mcp-image-dot-sweep-diagonal 9.4s ease-in-out 0.9s infinite;
+}
+
+.mcp-image-scan {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 32% 45%, var(--mcp-dot-glow) 0, transparent 26%),
+    radial-gradient(circle at 68% 52%, rgba(255, 255, 255, 0.46) 0, transparent 28%);
+  opacity: 0;
+  animation: mcp-image-field-fade 8s ease-in-out infinite;
+}
+
+.mcp-image-scan::before {
+  position: absolute;
+  inset: 0;
+  content: '';
+  background-image: radial-gradient(circle, var(--mcp-dot-active) 0 1.25px, transparent 1.35px);
+  background-position: center;
+  background-size: 18px 18px;
+  opacity: 0;
+  mask-image: linear-gradient(45deg, transparent 0%, black 44%, black 56%, transparent 100%);
+  mask-repeat: no-repeat;
+  mask-size: 46% 145%;
+  will-change: opacity, mask-position;
+  animation: mcp-image-dot-sweep-diagonal-reverse 10.2s ease-in-out 2.8s infinite;
+}
+
+.mcp-image-stage-label {
+  position: absolute;
+  left: 50%;
+  top: 1rem;
+  min-width: 8.5rem;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.78);
+  padding: 0.25rem 0.625rem;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1rem;
+  text-align: center;
+  color: rgb(100 116 139);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
+  backdrop-filter: blur(10px);
+  transform: translateX(-50%);
+}
+
+.mcp-image-text-enter-active,
+.mcp-image-text-leave-active {
+  transition: opacity 360ms ease, transform 360ms ease;
+}
+
+.mcp-image-text-enter-from,
+.mcp-image-text-leave-to {
+  opacity: 0;
+  transform: translate(-50%, 0.375rem);
+}
+
+.mcp-image-text-enter-to,
+.mcp-image-text-leave-from {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.mcp-image-card--error .mcp-image-dots {
+  background-image: radial-gradient(circle, rgba(185, 28, 28, 0.32) 0 1.25px, transparent 1.35px);
+  animation: none;
+}
+
+.mcp-image-card--error .mcp-image-dots::before,
+.mcp-image-card--error .mcp-image-dots::after,
+.mcp-image-card--error .mcp-image-focus,
+.mcp-image-card--error .mcp-image-scan {
+  display: none;
+}
+
+:global(.dark) .mcp-image-stage {
+  --mcp-dot-idle: rgba(203, 213, 225, 0.13);
+  --mcp-dot-active: rgba(203, 213, 225, 0.54);
+  --mcp-dot-glow: rgba(226, 232, 240, 0.1);
+  background:
+    linear-gradient(180deg, rgba(17, 24, 39, 0.92), rgba(3, 7, 18, 0.95)),
+    rgb(3 7 18);
+}
+
+:global(.dark) .mcp-image-stage--result {
+  background: rgb(3 7 18);
+}
+
+:global(.dark) .mcp-image-dots {
+  background-image: radial-gradient(circle, var(--mcp-dot-idle) 0 1.25px, transparent 1.35px);
+}
+
+:global(.dark) .mcp-image-stage-label,
+:global(.dark) .mcp-image-open-hint {
+  background: rgba(15, 23, 42, 0.78);
+  color: rgb(203 213 225);
+}
+
+@keyframes mcp-image-dot-sweep-ltr {
+  0% {
+    mask-position: -48% 50%;
+    opacity: 0;
+  }
+  16%, 54% {
+    opacity: 0.92;
+  }
+  72%, 100% {
+    mask-position: 148% 50%;
+    opacity: 0;
+  }
+}
+
+@keyframes mcp-image-dot-sweep-rtl {
+  0% {
+    mask-position: 148% 50%;
+    opacity: 0;
+  }
+  18%, 58% {
+    opacity: 0.78;
+  }
+  76%, 100% {
+    mask-position: -48% 50%;
+    opacity: 0;
+  }
+}
+
+@keyframes mcp-image-dot-sweep-diagonal {
+  0% {
+    mask-position: -58% -34%;
+    opacity: 0;
+  }
+  20%, 60% {
+    opacity: 0.74;
+  }
+  80%, 100% {
+    mask-position: 158% 134%;
+    opacity: 0;
+  }
+}
+
+@keyframes mcp-image-dot-sweep-diagonal-reverse {
+  0% {
+    mask-position: 158% -34%;
+    opacity: 0;
+  }
+  18%, 56% {
+    opacity: 0.62;
+  }
+  78%, 100% {
+    mask-position: -58% 134%;
+    opacity: 0;
+  }
+}
+
+@keyframes mcp-image-field-fade {
+  0%, 100% {
+    opacity: 0;
+  }
+  34% {
+    opacity: 0.64;
+  }
+  58% {
+    opacity: 0.28;
+  }
+}
+
+@media (max-width: 640px) {
+  .mcp-image-stage {
+    min-height: min(20rem, calc(100vw - 5.5rem));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mcp-image-dots::before,
+  .mcp-image-dots::after,
+  .mcp-image-focus,
+  .mcp-image-scan,
+  .mcp-image-scan::before,
+  .mcp-image-text-enter-active,
+  .mcp-image-text-leave-active,
+  .mcp-image-output,
+  .mcp-image-open-hint {
+    animation: none;
+    transition: none;
+  }
+}
+</style>

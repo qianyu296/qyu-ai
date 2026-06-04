@@ -16,7 +16,7 @@ const items = computed(() => {
     { label: t('workspaceNav.prompts'), to: '/workspace/prompts' },
   ]
 
-  if (authStore.isAdmin) {
+  if (authStore.canAccessAdmin) {
     base.push(
       { label: t('workspaceNav.skills'), to: '/workspace/skills', disabled: true },
       { label: t('workspaceNav.tools'), to: '/workspace/tools', disabled: true },

@@ -686,7 +686,7 @@ async function saveSettings() {
 }
 
 onMounted(() => {
-  if (!authStore.isAdmin) {
+  if (!authStore.canAccessAdmin) {
     void router.replace('/')
     return
   }

@@ -1,4 +1,5 @@
 import type { SessionUser } from '@/types'
+import { canAccessAdmin as canAccessAdminByUser, hasPermission as userHasPermission, hasRole as userHasRole } from '@/utils/permissions'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
@@ -8,7 +9,18 @@ export const useAuthStore = defineStore('auth', () => {
   const user = ref<SessionUser | null>(null)
   const token = ref<string | null>(null)
   const isAuthenticated = computed(() => !!token.value && !!user.value)
-  const isAdmin = computed(() => user.value?.role === 'admin')
+
+  function hasRole(role: string) {
+    return userHasRole(user.value, role)
+  }
+
+  function hasPermission(permission: string) {
+    return userHasPermission(user.value, permission)
+  }
+
+  const isAdmin = computed(() => hasRole('admin'))
+  const canAccessAdmin = computed(() => canAccessAdminByUser(user.value))
+  const canUseChat = computed(() => isAuthenticated.value && !canAccessAdmin.value)
 
   function setAuth(newToken: string, newUser: SessionUser) {
     token.value = newToken
@@ -52,6 +64,10 @@ export const useAuthStore = defineStore('auth', () => {
     token,
     isAuthenticated,
     isAdmin,
+    hasRole,
+    hasPermission,
+    canAccessAdmin,
+    canUseChat,
     setAuth,
     clearAuth,
     restoreAuth,

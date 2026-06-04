@@ -683,7 +683,7 @@ onMounted(() => {
             </div>
 
             <button
-              v-if="authStore.isAdmin"
+              v-if="authStore.canAccessAdmin"
               type="button"
               class="mt-0 rounded-xl px-2.5 py-2 text-left text-gray-400 transition hover:text-gray-700 dark:text-gray-600 dark:hover:text-white md:mt-auto"
               @click="router.push('/admin/settings/general')"
@@ -1136,7 +1136,7 @@ onMounted(() => {
                   </div>
 
                   <button
-                    v-if="activeTab.id === 'connections' && authStore.isAdmin"
+                    v-if="activeTab.id === 'connections' && authStore.canAccessAdmin"
                     type="button"
                     class="w-fit rounded-xl border border-gray-200 px-4 py-2 text-sm transition hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800"
                     @click="pushWithCurrentRedirect('/admin/settings/models')"
@@ -1145,7 +1145,7 @@ onMounted(() => {
                   </button>
 
                   <button
-                    v-else-if="activeTab.id === 'tools' && authStore.isAdmin"
+                    v-else-if="activeTab.id === 'tools' && authStore.canAccessAdmin"
                     type="button"
                     class="w-fit rounded-xl border border-gray-200 px-4 py-2 text-sm transition hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800"
                     @click="pushWithCurrentRedirect('/admin/settings/general')"

@@ -8,6 +8,7 @@ import AdminTopNav from '@/components/layout/AdminTopNav.vue'
 import { useDialog } from '@/composables/useDialog'
 import { useRedirectNavigation } from '@/composables/useRedirectNavigation'
 import { useAuthStore } from '@/stores/auth'
+import { PERMISSIONS, type PermissionKey } from '@/utils/permissions'
 import type {
   AdminUserCreatePayload,
   AdminUserDetail,
@@ -36,6 +37,7 @@ interface UserEditorForm {
   password: string
   role: AdminUserListItem['role']
   status: AdminUserListItem['status']
+  permissions: Record<PermissionKey, boolean>
 }
 
 const authStore = useAuthStore()
@@ -72,6 +74,17 @@ const tabs: Array<{ id: AdminTab; label: string }> = [
   { id: 'overview', label: 'adminUsers.tabs.overview' },
   { id: 'groups', label: 'adminUsers.tabs.groups' },
 ]
+const permissionOptions: Array<{
+  key: PermissionKey
+  label: string
+  description: string
+}> = [
+  {
+    key: PERMISSIONS.ADMIN_ACCESS,
+    label: '管理后台访问',
+    description: '允许访问管理设置、用户管理和需要 admin:access 的管理接口。',
+  },
+]
 
 function createEmptyEditor(): UserEditorForm {
   return {
@@ -80,6 +93,9 @@ function createEmptyEditor(): UserEditorForm {
     password: '',
     role: 'user',
     status: 'active',
+    permissions: {
+      [PERMISSIONS.ADMIN_ACCESS]: false,
+    },
   }
 }
 
@@ -127,7 +143,23 @@ function fillEditor(detail: AdminUserDetail) {
     password: '',
     role: detail.role,
     status: detail.status,
+    permissions: normalizeEditorPermissions(detail.permissions),
   }
+}
+
+function normalizeEditorPermissions(permissions?: Record<string, unknown> | null): Record<PermissionKey, boolean> {
+  const permissionList = permissions?.permissions
+
+  return {
+    [PERMISSIONS.ADMIN_ACCESS]: permissions?.[PERMISSIONS.ADMIN_ACCESS] === true
+      || (Array.isArray(permissionList) && permissionList.some((item) => String(item).toLowerCase() === PERMISSIONS.ADMIN_ACCESS)),
+  }
+}
+
+function buildPermissionsPayload() {
+  return Object.fromEntries(
+    permissionOptions.map((permission) => [permission.key, editorForm.value.permissions[permission.key]])
+  )
 }
 
 function getAvatarSrc(userId: string) {
@@ -392,6 +424,7 @@ async function handleSave() {
         password: editorForm.value.password,
         role: editorForm.value.role,
         status: editorForm.value.status,
+        permissions: buildPermissionsPayload(),
       }
 
       const created = await userApi.createByAdmin(payload)
@@ -412,6 +445,7 @@ async function handleSave() {
       email: editorForm.value.email.trim(),
       role: editorForm.value.role,
       status: editorForm.value.status,
+      permissions: buildPermissionsPayload(),
     }
 
     if (editorForm.value.password.trim()) {
@@ -430,7 +464,7 @@ async function handleSave() {
 }
 
 onMounted(() => {
-  if (!authStore.isAdmin) {
+  if (!authStore.canAccessAdmin) {
     void router.replace('/')
     return
   }
@@ -844,6 +878,44 @@ watch(
                     class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:focus:border-blue-400 dark:focus:ring-blue-400/15"
                   />
                 </label>
+
+                <section class="rounded-xl border border-gray-200 bg-white p-3 dark:border-gray-800 dark:bg-gray-950 sm:col-span-2">
+                  <div class="flex items-start justify-between gap-3">
+                    <div>
+                      <div class="text-[11px] font-medium uppercase tracking-[0.12em] text-gray-400 dark:text-gray-500">
+                        权限点
+                      </div>
+                      <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">
+                        非管理员角色可通过权限点获得精确能力；管理员角色默认拥有全部管理权限。
+                      </p>
+                    </div>
+                    <span class="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-600 dark:bg-gray-800 dark:text-gray-300">
+                      RBAC
+                    </span>
+                  </div>
+
+                  <div class="mt-3 space-y-2">
+                    <label
+                      v-for="permission in permissionOptions"
+                      :key="permission.key"
+                      class="flex cursor-pointer items-start gap-3 rounded-lg border border-gray-200 px-3 py-2.5 transition hover:bg-gray-50 dark:border-gray-800 dark:hover:bg-gray-900"
+                      :class="editorForm.role === 'admin' ? 'cursor-not-allowed opacity-80' : ''"
+                    >
+                      <input
+                        type="checkbox"
+                        class="mt-0.5 h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 dark:border-gray-700 dark:bg-gray-900"
+                        :checked="editorForm.role === 'admin' || editorForm.permissions[permission.key]"
+                        :disabled="editorForm.role === 'admin'"
+                        @change="editorForm.permissions[permission.key] = ($event.target as HTMLInputElement).checked"
+                      />
+                      <span class="min-w-0 flex-1">
+                        <span class="block text-sm font-medium text-gray-900 dark:text-gray-100">{{ permission.label }}</span>
+                        <span class="mt-0.5 block text-xs leading-5 text-gray-500 dark:text-gray-400">{{ permission.description }}</span>
+                        <span class="mt-1 block font-mono text-[11px] text-gray-400 dark:text-gray-500">{{ permission.key }}</span>
+                      </span>
+                    </label>
+                  </div>
+                </section>
               </div>
             </div>
           </div>

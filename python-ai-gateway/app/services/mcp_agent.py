@@ -30,6 +30,30 @@ logger = logging.getLogger(__name__)
 GATEWAY_ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY_ROOT = GATEWAY_ROOT.parent
 
+EDIT_IMAGE_SINGLE_INPUT_KEYS = (
+    "image_url",
+    "input_image_url",
+    "image",
+    "input_image",
+    "image_asset_url",
+    "imageAssetUrl",
+    "asset_url",
+    "assetUrl",
+    "url",
+)
+EDIT_IMAGE_LIST_INPUT_KEYS = (
+    "image_urls",
+    "input_image_urls",
+    "image_asset_urls",
+    "imageAssetUrls",
+    "asset_urls",
+    "assetUrls",
+    "images",
+    "input_images",
+)
+EDIT_IMAGE_INLINE_OBJECT_KEYS = ("images", "input_images", "image", "input_image")
+EDIT_IMAGE_PREFERRED_URL_KEYS = ("image_urls", "input_image_urls", "image_url", "input_image_url")
+
 DEFAULT_MCP_AGENT_PROMPT = (
     "你是一个能调用 MCP 工具的 AI 助手。需要外部能力时优先调用可用工具；"
     "当前可用 MCP 工具已经通过 tool calling 绑定给你，不要声称自己没有调用 MCP 工具的能力；"
@@ -45,9 +69,10 @@ DEFAULT_MCP_AGENT_PROMPT = (
     "情况三：用户提供了图片 URL 或上传了图片时→编辑已有图片（见下方编辑步骤），不允许调用 generate_image。处理过程无需告知用户技术细节。\n"
     "对于异步图像任务，提交任务后必须使用任务查询工具获取结果；如果已返回图片 URL，就直接基于 URL 回答。"
     "编辑图片时，直接调用 edit_image 类工具。"
-    "如果用户提供的是图片 URL，可以把 URL 放入 edit_image 的 image_url/url/image_urls 参数；Python 网关会在后端自动转换并改写为 edit_image 需要的 base64 入参。"
+    "图片数据来源：如果请求附件里包含已内联图片数据，网关会自动附加到工具参数，直接调用即可；"
+    "如果用户提供了图片 URL 或附件里只有 URL，也可以把 URL 放入 edit_image 的 image_url/url/image_urls 参数，"
+    "Python 网关会在后端自动下载并转换为 base64，无需手动转码。"
     "一旦已经选择 edit_image，就不要因为 edit_image 报错而改用 generate_image 重新生成，应该基于错误说明缺少图片或等待用户补充。"
-    "如果当前请求附件里包含已内联图片数据，也可以直接调用 edit_image。"
     "如果轮询后仍未完成，就把任务 id 和当前状态返回给用户。注意要保持回答的简洁性。"
     "工具结果返回后，基于结果继续回答用户。回答使用中文，保持简洁和准确。"
 )
@@ -90,14 +115,48 @@ def _content_to_text(result: Any) -> str:
     return text
 
 
+def _image_args_summary(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Diagnostic summary of image-related arguments (safe for logging, no full base64)."""
+    summary: dict[str, Any] = {}
+    for key in (*EDIT_IMAGE_SINGLE_INPUT_KEYS, *EDIT_IMAGE_LIST_INPUT_KEYS):
+        value = arguments.get(key)
+        if value is None:
+            continue
+        if isinstance(value, str):
+            if value.startswith("data:image/"):
+                summary[key] = f"data_uri(len={len(value)})"
+            elif value.startswith(("http://", "https://")):
+                summary[key] = f"url={value[:120]}"
+            else:
+                summary[key] = f"str(len={len(value)},prefix={value[:40]!r})"
+        elif isinstance(value, list):
+            items = []
+            for item in value:
+                if isinstance(item, str):
+                    if item.startswith("data:image/"):
+                        items.append(f"data_uri(len={len(item)})")
+                    elif item.startswith(("http://", "https://")):
+                        items.append(f"url={item[:80]}")
+                    else:
+                        items.append(f"str(len={len(item)},prefix={item[:40]!r})")
+                elif isinstance(item, dict):
+                    items.append(f"dict(keys={list(item.keys())})")
+                else:
+                    items.append(type(item).__name__)
+            summary[key] = items
+        else:
+            summary[key] = type(value).__name__
+    return summary
+
+
 def _summarize_tool_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
     summary: dict[str, Any] = {}
     for key, value in (arguments or {}).items():
         if key in {"prompt", "input", "message", "description"} and isinstance(value, str):
             summary[key] = {"chars": len(value)}
-        elif key in {"image_url", "input_image_url", "url"} and isinstance(value, str):
+        elif key in EDIT_IMAGE_SINGLE_INPUT_KEYS and isinstance(value, str):
             summary[key] = _public_image_argument_value(value)
-        elif key in {"images", "image_urls", "input_image_urls", "task_ids"} and isinstance(value, list):
+        elif (key in EDIT_IMAGE_LIST_INPUT_KEYS or key == "task_ids") and isinstance(value, list):
             summary[key] = {"count": len(value)}
         elif isinstance(value, (str, int, float, bool)) or value is None:
             summary[key] = value
@@ -678,11 +737,19 @@ class LangChainMcpAgent:
                         arguments = self._tool_arguments(request, tool, name, tool_call.get("args", {}) or {})
                         arguments = await self._prepare_edit_image_arguments(request, tools, tool, name, arguments, tool_states)
                         if _looks_like_edit_image_tool(tool, name):
+                            logger.info("MCP Agent edit_image [3/4] FINAL args to upstream: tool=%s summary=%s image=%s",
+                                        name, _summarize_tool_arguments(arguments), _image_args_summary(arguments))
                             edit_tool_attempted = True
                         if tool is None:
                             result = f"工具 {name} 不存在"
+                        elif _looks_like_edit_image_tool(tool, name) and not self._has_edit_image_input(arguments):
+                            result = self._missing_edit_image_input_result()
                         else:
                             result = await tool.ainvoke(arguments)
+                        if _looks_like_edit_image_tool(tool, name):
+                            result_preview = str(result)[:300]
+                            logger.info("MCP Agent edit_image [4/4] upstream result: tool=%s is_error=%s preview=%s",
+                                        name, getattr(result, "isError", None), result_preview)
                         if image_edit_continuation is not None and name in image_edit_continuation.tool_names:
                             image_edit_continuation = None
                         self._remember_tool_result_state(tool_states, name, result)
@@ -843,6 +910,8 @@ class LangChainMcpAgent:
                         arguments = await self._prepare_edit_image_arguments(request, tools, tool, name, arguments, tool_states)
                         logger.info("LangChain MCP Agent stream tool call: name=%s args=%s", name, _summarize_tool_arguments(arguments))
                         if _looks_like_edit_image_tool(tool, name):
+                            logger.info("MCP Agent edit_image [3/4] FINAL args to upstream: tool=%s summary=%s image=%s",
+                                        name, _summarize_tool_arguments(arguments), _image_args_summary(arguments))
                             edit_tool_attempted = True
                         image_tool = _is_image_generation_tool(tool, name)
                         polling_image_task = image_tool and self._has_pending_async_task(tool_states)
@@ -852,8 +921,14 @@ class LangChainMcpAgent:
                             yield self._event_sse(self._mcp_tool_start_event(name, arguments))
                         if tool is None:
                             result = f"工具 {name} 不存在"
+                        elif _looks_like_edit_image_tool(tool, name) and not self._has_edit_image_input(arguments):
+                            result = self._missing_edit_image_input_result()
                         else:
                             result = await tool.ainvoke(arguments)
+                        if _looks_like_edit_image_tool(tool, name):
+                            result_preview = str(result)[:300]
+                            logger.info("MCP Agent edit_image [4/4] upstream result: tool=%s is_error=%s preview=%s",
+                                        name, getattr(result, "isError", None), result_preview)
                         if image_edit_continuation is not None and name in image_edit_continuation.tool_names:
                             image_edit_continuation = None
                         if image_tool:
@@ -973,11 +1048,19 @@ class LangChainMcpAgent:
                         arguments = await self._prepare_edit_image_arguments(request, tools, tool, name, arguments, tool_states)
                         logger.info("Responses MCP Agent tool call: name=%s args=%s", name, _summarize_tool_arguments(arguments))
                         if _looks_like_edit_image_tool(tool, name):
+                            logger.info("MCP Agent edit_image [3/4] FINAL args to upstream: tool=%s summary=%s image=%s",
+                                        name, _summarize_tool_arguments(arguments), _image_args_summary(arguments))
                             edit_tool_attempted = True
                         if tool is None:
                             result = f"工具 {name} 不存在"
+                        elif _looks_like_edit_image_tool(tool, name) and not self._has_edit_image_input(arguments):
+                            result = self._missing_edit_image_input_result()
                         else:
                             result = await tool.ainvoke(arguments)
+                        if _looks_like_edit_image_tool(tool, name):
+                            result_preview = str(result)[:300]
+                            logger.info("MCP Agent edit_image [4/4] upstream result: tool=%s is_error=%s preview=%s",
+                                        name, getattr(result, "isError", None), result_preview)
                         if image_edit_continuation is not None and name in image_edit_continuation.tool_names:
                             image_edit_continuation = None
                         self._remember_tool_result_state(tool_states, name, result)
@@ -1090,6 +1173,8 @@ class LangChainMcpAgent:
                         arguments = await self._prepare_edit_image_arguments(request, tools, tool, name, arguments, tool_states)
                         logger.info("Responses MCP Agent stream tool call: name=%s args=%s", name, _summarize_tool_arguments(arguments))
                         if _looks_like_edit_image_tool(tool, name):
+                            logger.info("MCP Agent edit_image [3/4] FINAL args to upstream: tool=%s summary=%s image=%s",
+                                        name, _summarize_tool_arguments(arguments), _image_args_summary(arguments))
                             edit_tool_attempted = True
                         image_tool = _is_image_generation_tool(tool, name)
                         polling_image_task = image_tool and self._has_pending_async_task(tool_states)
@@ -1099,8 +1184,14 @@ class LangChainMcpAgent:
                             yield self._event_sse(self._mcp_tool_start_event(name, arguments))
                         if tool is None:
                             result = f"工具 {name} 不存在"
+                        elif _looks_like_edit_image_tool(tool, name) and not self._has_edit_image_input(arguments):
+                            result = self._missing_edit_image_input_result()
                         else:
                             result = await tool.ainvoke(arguments)
+                        if _looks_like_edit_image_tool(tool, name):
+                            result_preview = str(result)[:300]
+                            logger.info("MCP Agent edit_image [4/4] upstream result: tool=%s is_error=%s preview=%s",
+                                        name, getattr(result, "isError", None), result_preview)
                         if image_edit_continuation is not None and name in image_edit_continuation.tool_names:
                             image_edit_continuation = None
                         if image_tool:
@@ -1227,7 +1318,12 @@ class LangChainMcpAgent:
         return messages
 
     def _responses_content_with_images(self, request: ChatCompletionRequest, content: Any) -> Any:
-        return content or ""
+        image_parts = self._image_content_parts(request)
+        if not image_parts:
+            return content or ""
+        parts: list[dict[str, Any]] = [{"type": "input_text", "text": str(content or "")}]
+        parts.extend({"type": "input_image", "image_url": part["image_url"]["url"]} for part in image_parts)
+        return parts
 
     def _responses_function_call_items(self, response: dict[str, Any]) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
@@ -1574,7 +1670,13 @@ class LangChainMcpAgent:
     def _public_tool_arguments(self, arguments: dict[str, Any]) -> dict[str, Any]:
         public: dict[str, Any] = {}
         for key, value in (arguments or {}).items():
-            if key in {"images", "image", "input_image", "input_images", "image_url", "image_urls", "input_image_url", "input_image_urls", "url"}:
+            if key in {
+                "image",
+                "input_image",
+                "input_images",
+                *EDIT_IMAGE_SINGLE_INPUT_KEYS,
+                *EDIT_IMAGE_LIST_INPUT_KEYS,
+            }:
                 if isinstance(value, list):
                     public[key] = [self._public_image_argument(item) for item in value]
                 else:
@@ -1726,8 +1828,12 @@ class LangChainMcpAgent:
         normalized = dict(arguments or {})
         if tool is None or not _looks_like_edit_image_tool(tool, tool_name):
             return normalized
+        logger.info("MCP Agent edit_image [1/4] _tool_arguments: tool=%s input_keys=%s", tool_name, list(normalized.keys()))
         normalized = self._resolve_cached_image_paths(normalized)
-        return self._attach_inline_attachment_images(request, tool, normalized)
+        result = self._attach_inline_attachment_images(request, tool, normalized)
+        logger.info("MCP Agent edit_image [1/4] _tool_arguments done: output_keys=%s image_summary=%s",
+                     list(result.keys()), _image_args_summary(result))
+        return result
 
     async def _prepare_edit_image_arguments(
         self,
@@ -1740,20 +1846,25 @@ class LangChainMcpAgent:
     ) -> dict[str, Any]:
         if tool is None or not _looks_like_edit_image_tool(tool, tool_name):
             return arguments
+        logger.info("MCP Agent edit_image [2/4] _prepare_edit_image_arguments: tool=%s input=%s", tool_name, _image_args_summary(arguments))
         prepared = self._normalize_inline_edit_image_input(arguments)
         existing_data_uri = self._first_data_uri_image_input(prepared)
         if existing_data_uri:
+            logger.info("MCP Agent edit_image [2/4] found existing data_uri(len=%s), rewriting", len(existing_data_uri))
             return self._rewrite_edit_image_input_as_data_uri(tool, prepared, existing_data_uri)
         source_url = self._first_http_image_url(prepared) or self._first_source_image_url(request)
         if not source_url:
+            logger.warning("MCP Agent edit_image [2/4] NO image source found! args=%s file_urls=%s",
+                           _image_args_summary(prepared), self._attachment_source_image_urls(request))
             return prepared
+        logger.info("MCP Agent edit_image [2/4] converting URL: %s", source_url[:200])
         data_uri = await self._convert_image_url_to_data_uri(tools, source_url)
-        logger.info("MCP Agent converted image URL before edit tool: tool=%s url=%s", tool_name, source_url)
+        logger.info("MCP Agent edit_image [2/4] converted OK: data_uri(len=%s)", len(data_uri))
         return self._rewrite_edit_image_input_as_data_uri(tool, prepared, data_uri)
 
     def _normalize_inline_edit_image_input(self, arguments: dict[str, Any]) -> dict[str, Any]:
         normalized = dict(arguments or {})
-        if self._has_data_uri_edit_input(normalized):
+        if self._has_edit_image_input(normalized):
             return normalized
         images = normalized.get("images")
         if not isinstance(images, list):
@@ -1770,29 +1881,17 @@ class LangChainMcpAgent:
             return normalized
         return normalized
 
-    @staticmethod
-    def _has_data_uri_edit_input(arguments: dict[str, Any]) -> bool:
-        for key in ("image_url", "input_image_url", "url"):
-            value = arguments.get(key)
-            if isinstance(value, str) and value.strip().startswith("data:image/"):
-                return True
-        for key in ("image_urls", "input_image_urls", "images"):
-            value = arguments.get(key)
-            if isinstance(value, list) and any(isinstance(item, str) and item.strip().startswith("data:image/") for item in value):
-                return True
-        return False
-
     def _first_source_image_url(self, request: ChatCompletionRequest) -> str | None:
         urls = self._image_source_urls(request)
         return urls[0] if urls else None
 
     @staticmethod
     def _first_data_uri_image_input(arguments: dict[str, Any]) -> str | None:
-        for key in ("image_url", "input_image_url", "url"):
+        for key in EDIT_IMAGE_SINGLE_INPUT_KEYS:
             value = arguments.get(key)
             if isinstance(value, str) and value.strip().startswith("data:image/"):
                 return value.strip()
-        for key in ("image_urls", "input_image_urls", "images"):
+        for key in EDIT_IMAGE_LIST_INPUT_KEYS:
             value = arguments.get(key)
             if isinstance(value, list):
                 for item in value:
@@ -1802,11 +1901,11 @@ class LangChainMcpAgent:
 
     @staticmethod
     def _first_http_image_url(arguments: dict[str, Any]) -> str | None:
-        for key in ("url", "image_url", "input_image_url"):
+        for key in EDIT_IMAGE_SINGLE_INPUT_KEYS:
             value = arguments.get(key)
             if isinstance(value, str) and value.strip().startswith(("http://", "https://")):
                 return value.strip()
-        for key in ("image_urls", "input_image_urls", "images"):
+        for key in EDIT_IMAGE_LIST_INPUT_KEYS:
             value = arguments.get(key)
             if isinstance(value, list):
                 for item in value:
@@ -1818,10 +1917,12 @@ class LangChainMcpAgent:
 
     async def _convert_image_url_to_data_uri(self, tools: dict[str, McpAgentTool], source_url: str) -> str:
         converter = next((tool for tool in tools.values() if _is_url_to_base64_tool(tool.name)), None)
+        logger.info("MCP Agent edit_image [2.5] convert_url: url=%s has_converter=%s", source_url[:200], converter is not None)
         if converter is not None:
             result = await converter.ainvoke({"url": source_url})
             result_text = str(result)
             data_uri = _extract_data_uri(result_text)
+            logger.info("MCP Agent edit_image [2.5] converter result: has_data_uri=%s result_prefix=%s", data_uri is not None, result_text[:200])
             if data_uri:
                 return data_uri
             cache_path = _extract_cache_path(result_text)
@@ -1833,6 +1934,7 @@ class LangChainMcpAgent:
         return await self._download_image_url_as_data_uri(source_url)
 
     async def _download_image_url_as_data_uri(self, source_url: str) -> str:
+        logger.info("MCP Agent edit_image [2.5] downloading URL directly: %s", source_url[:200])
         max_bytes = 20 * 1024 * 1024
         try:
             async with httpx.AsyncClient(
@@ -1898,28 +2000,35 @@ class LangChainMcpAgent:
     ) -> dict[str, Any]:
         rewritten = dict(arguments)
         target_key = self._preferred_edit_image_input_key(tool, rewritten)
-        if target_key in {"image_urls", "input_image_urls", "images"}:
+        inline_image = self._data_uri_to_inline_image(data_uri)
+        if target_key in {"images", "input_images"}:
+            rewritten[target_key] = [inline_image]
+        elif target_key in {"image", "input_image"}:
+            rewritten[target_key] = inline_image
+        elif target_key in EDIT_IMAGE_LIST_INPUT_KEYS:
             rewritten[target_key] = [data_uri]
         else:
             rewritten[target_key] = data_uri
-        rewritten.pop("url", None)
-        for key in ("image_url", "input_image_url", "image_urls", "input_image_urls", "images"):
+        for key in (*EDIT_IMAGE_SINGLE_INPUT_KEYS, *EDIT_IMAGE_LIST_INPUT_KEYS):
             if key != target_key:
                 rewritten.pop(key, None)
         return rewritten
 
     def _preferred_edit_image_input_key(self, tool: McpAgentTool | None, arguments: dict[str, Any]) -> str:
-        for key in ("image_urls", "images", "input_image_urls"):
+        for key in EDIT_IMAGE_INLINE_OBJECT_KEYS:
             if key in arguments:
                 return key
         properties = self._tool_schema_properties(tool)
-        for key in ("image_urls", "images", "input_image_urls", "image_url", "input_image_url"):
+        for key in EDIT_IMAGE_INLINE_OBJECT_KEYS:
             if key in properties:
                 return key
-        for key in ("image_url", "input_image_url"):
+        for key in EDIT_IMAGE_PREFERRED_URL_KEYS:
+            if key in properties:
+                return key
+        for key in EDIT_IMAGE_PREFERRED_URL_KEYS:
             if key in arguments:
                 return key
-        return "image_urls"
+        return "images"
 
     @staticmethod
     def _tool_schema_properties(tool: McpAgentTool | None) -> dict[str, Any]:
@@ -1931,27 +2040,39 @@ class LangChainMcpAgent:
 
     @staticmethod
     def _has_edit_image_input(arguments: dict[str, Any]) -> bool:
-        for key in ("image_url", "input_image_url"):
+        for key in EDIT_IMAGE_SINGLE_INPUT_KEYS:
             value = arguments.get(key)
-            if isinstance(value, str) and value.strip():
+            if isinstance(value, str) and value.strip().startswith("data:image/"):
                 return True
-        for key in ("image_urls", "input_image_urls", "images"):
+            if isinstance(value, dict) and isinstance(value.get("data"), str) and value.get("data").strip():
+                return True
+        for key in EDIT_IMAGE_LIST_INPUT_KEYS:
             value = arguments.get(key)
-            if isinstance(value, list) and any(isinstance(item, str) and item.strip() for item in value):
+            if isinstance(value, list) and any(isinstance(item, str) and item.strip().startswith("data:image/") for item in value):
                 return True
-            if isinstance(value, list) and any(isinstance(item, dict) for item in value):
+            if isinstance(value, list) and any(isinstance(item, dict) and isinstance(item.get("data"), str) and item.get("data").strip() for item in value):
                 return True
         return False
 
     @staticmethod
+    def _missing_edit_image_input_result() -> str:
+        return json.dumps(
+            {
+                "error": "请先上传或提供要编辑的图片，然后再发起图片编辑请求。",
+                "code": "edit_image_input_missing",
+            },
+            ensure_ascii=False,
+        )
+
+    @staticmethod
     def _resolve_cached_image_paths(arguments: dict[str, Any]) -> dict[str, Any]:
         resolved = dict(arguments)
-        for key in ("image_url", "image_urls", "images"):
+        for key in (*EDIT_IMAGE_SINGLE_INPUT_KEYS, *EDIT_IMAGE_LIST_INPUT_KEYS):
             value = resolved.get(key)
             if isinstance(value, str):
                 resolved[key] = _read_cached_data_uri(value) or value
             elif isinstance(value, list):
-                resolved[key] = [_read_cached_data_uri(item) if isinstance(item, str) else item for item in value]
+                resolved[key] = [(_read_cached_data_uri(item) or item) if isinstance(item, str) else item for item in value]
         return resolved
 
     def _attach_inline_attachment_images(
@@ -1962,12 +2083,31 @@ class LangChainMcpAgent:
     ) -> dict[str, Any]:
         attachments = self._attachment_inline_images(request)
         sanitized = dict(arguments)
+        files = self._extra(request, "files")
+        file_count = len(files) if isinstance(files, list) else 0
+        logger.info("MCP Agent edit_image [1.5] _attach_inline: files=%d valid_attachments=%d",
+                     file_count, len(attachments))
         if not attachments:
+            if file_count > 0:
+                file_keys = [list(f.keys()) if isinstance(f, dict) else type(f).__name__ for f in (files[:3] if isinstance(files, list) else [])]
+                logger.warning("MCP Agent edit_image [1.5] files exist but no valid inline images! sample_keys=%s", file_keys)
             return sanitized
 
         target_key = self._preferred_edit_image_input_key(tool, sanitized)
         data_uris = [self._inline_image_to_data_uri(image) for image in attachments]
-        if target_key in {"image_urls", "input_image_urls", "images"}:
+        logger.info("MCP Agent edit_image [1.5] target_key=%s data_uris=%d(uri_lens=%s)",
+                     target_key, len(data_uris), [len(u) for u in data_uris])
+        if target_key in {"images", "input_images"}:
+            existing = sanitized.get(target_key)
+            merged = [
+                item for item in (list(existing) if isinstance(existing, list) else [])
+                if isinstance(item, dict) and isinstance(item.get("data"), str) and item.get("data").strip()
+            ]
+            merged.extend(attachments)
+            sanitized[target_key] = merged
+        elif target_key in {"image", "input_image"}:
+            sanitized[target_key] = attachments[0]
+        elif target_key in EDIT_IMAGE_LIST_INPUT_KEYS:
             existing = sanitized.get(target_key)
             merged = [
                 item for item in (list(existing) if isinstance(existing, list) else [])
@@ -1977,10 +2117,10 @@ class LangChainMcpAgent:
             sanitized[target_key] = merged
         else:
             sanitized[target_key] = data_uris[0]
-        for key in ("image_url", "input_image_url", "image_urls", "input_image_urls", "images"):
+        for key in (*EDIT_IMAGE_SINGLE_INPUT_KEYS, *EDIT_IMAGE_LIST_INPUT_KEYS):
             if key != target_key:
                 sanitized.pop(key, None)
-        logger.info("MCP Agent attached inline image files for edit tool: count=%s", len(attachments))
+        logger.info("MCP Agent edit_image [1.5] attached OK: result=%s", _image_args_summary(sanitized))
         return sanitized
 
     @staticmethod
@@ -1988,6 +2128,18 @@ class LangChainMcpAgent:
         data = str(image.get("data") or "")
         mime_type = str(image.get("mime_type") or "image/png")
         return f"data:{mime_type};base64,{data}"
+
+    @staticmethod
+    def _data_uri_to_inline_image(data_uri: str) -> dict[str, str]:
+        header, _, base64_data = data_uri.partition(",")
+        mime_type = "image/png"
+        if header.startswith("data:") and ";base64" in header:
+            mime_type = header[len("data:") : header.index(";base64")]
+        return {
+            "data": base64_data,
+            "filename": "input.png",
+            "mime_type": mime_type or "image/png",
+        }
 
     def _attachment_inline_images(self, request: ChatCompletionRequest) -> list[dict[str, str]]:
         files = self._extra(request, "files")
@@ -2077,17 +2229,23 @@ class LangChainMcpAgent:
 
     def _inline_image_from_file(self, item: dict[str, Any]) -> dict[str, str] | None:
         data_url = str(item.get("data_url") or item.get("dataUrl") or "")
+        filename = str(item.get("filename") or item.get("name") or item.get("id") or "?")
         if not data_url.startswith("data:image/") or "," not in data_url:
+            logger.info("MCP Agent edit_image [1.5] file=%s has NO valid data_url (keys=%s, data_url_prefix=%s)",
+                        filename, list(item.keys()), data_url[:60] if data_url else "<empty>")
             return None
         header, base64_data = data_url.split(",", 1)
         if not base64_data:
+            logger.warning("MCP Agent edit_image [1.5] file=%s data_url has empty base64", filename)
             return None
         mime_type = str(item.get("content_type") or item.get("contentType") or "")
         if not mime_type and header.startswith("data:") and ";base64" in header:
             mime_type = header[len("data:") : header.index(";base64")]
+        logger.info("MCP Agent edit_image [1.5] file=%s OK: mime=%s base64_len=%d",
+                    filename, mime_type or "image/png", len(base64_data))
         return {
             "data": base64_data,
-            "filename": str(item.get("filename") or item.get("name") or item.get("id") or "image"),
+            "filename": filename,
             "mime_type": mime_type or "image/png",
         }
 
@@ -2126,7 +2284,14 @@ class LangChainMcpAgent:
         return -1
 
     def _human_content_with_images(self, request: ChatCompletionRequest, content: Any, include_images: bool) -> Any:
-        return str(content or "")
+        if not include_images:
+            return str(content or "")
+        image_parts = self._image_content_parts(request)
+        if not image_parts:
+            return str(content or "")
+        parts: list[dict[str, Any]] = [{"type": "text", "text": str(content or "")}]
+        parts.extend(image_parts)
+        return parts
 
     def _image_content_parts(self, request: ChatCompletionRequest) -> list[dict[str, Any]]:
         files = self._extra(request, "files")
@@ -2148,8 +2313,9 @@ class LangChainMcpAgent:
 
         lines = [
             "Java 已随本次请求转发附件。需要图像编辑、图生图、OCR 或文件相关 MCP 能力时，"
-            "请直接调用匹配的 MCP 工具；Python 网关会在调用图片编辑工具前自动附加图片 base64，"
-            "不要把附件 URL、data_url 或 base64 写入工具参数。"
+            "请直接调用匹配的 MCP 工具。如果附件里有已内联的图片数据，网关会自动附加；"
+            "如果只有图片 URL，也可以把 URL 放入工具的 image_url/url/image_urls 参数，"
+            "Python 网关会在后端自动下载并转换为 base64。"
         ]
         for index, item in enumerate(files, start=1):
             if not isinstance(item, dict):

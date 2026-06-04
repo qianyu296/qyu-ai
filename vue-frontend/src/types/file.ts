@@ -1,7 +1,8 @@
 export interface FileRecord {
   id: string
   filename: string
-  content_type: string
+  content_type?: string
+  contentType?: string
   size: number
   status: string
   url?: string | null

@@ -48,6 +48,50 @@ export interface KnowledgeChunkItem {
   contentText: string
 }
 
+export interface KnowledgeGraphNode {
+  id: string
+  type: 'knowledge' | 'file' | 'chunk' | string
+  label: string
+  data: Record<string, unknown>
+}
+
+export interface KnowledgeGraphEdge {
+  id: string
+  source: string
+  target: string
+  type: string
+  label?: string | null
+  data?: Record<string, unknown>
+}
+
+export interface KnowledgeGraphResponse {
+  knowledgeId: string
+  nodes: KnowledgeGraphNode[]
+  edges: KnowledgeGraphEdge[]
+}
+
+export interface KnowledgeRelation {
+  id: string
+  knowledge_id: string
+  source_node_id: string
+  target_node_id: string
+  relation_type: string
+  label?: string | null
+  description?: string | null
+  data?: Record<string, unknown>
+  created_at: number
+  updated_at: number
+}
+
+export interface CreateKnowledgeRelationRequest {
+  source_node_id: string
+  target_node_id: string
+  relation_type: string
+  label?: string
+  description?: string
+  data?: Record<string, unknown>
+}
+
 export interface RetrievalDebugQueryRequest {
   knowledgeId: string
   query: string

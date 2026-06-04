@@ -464,6 +464,7 @@ function openCreateModal() {
   formModelId.value = ''
   currentModelDetail.value = null
   resetForm()
+  form.value.upstreamId = selectedUpstreamId.value
   resetRemoteFetcher()
   isFormModalOpen.value = true
 }
@@ -561,7 +562,7 @@ function buildPayload(): CreateModelAdminRequest {
 
   delete params.upstream_id
   delete params.upstreamId
-  const upstreamId = form.value.upstreamId.trim() || selectedUpstreamId.value.trim()
+  const upstreamId = form.value.upstreamId.trim()
   if (upstreamId) { params.upstream_id = upstreamId }
 
   assignNumericParam(params, 'context_window', form.value.contextWindow)
@@ -747,6 +748,11 @@ function selectUpstream(id: string) {
   selectedUpstreamId.value = id
   if (isFormModalOpen.value) { form.value.upstreamId = id }
   isUpstreamSelectorOpen.value = false
+}
+
+function handleFormUpstreamChange() {
+  selectedUpstreamId.value = form.value.upstreamId
+  resetRemoteFetcher()
 }
 
 watch(
@@ -1012,132 +1018,6 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- Remote Model Import (shown when creating) -->
-      <section v-if="isFormModalOpen && isCreateMode" class="rounded-lg border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-950">
-        <div class="flex items-center justify-between border-b border-gray-100 px-4 py-3 dark:border-gray-800">
-          <div>
-            <h2 class="text-sm font-medium text-gray-900 dark:text-gray-100">{{ t('models.fetchConfigTitle') }}</h2>
-            <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{{ t('models.fetchConfigDescription') }}</p>
-          </div>
-        </div>
-
-        <div class="px-4 py-4">
-          <div class="grid gap-4 md:grid-cols-2">
-            <div class="relative">
-              <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.upstream') }}</span>
-              <button
-                type="button"
-                class="flex w-full items-center justify-between gap-3 rounded-lg border border-gray-200 bg-white px-3 py-2.5 text-left text-sm outline-none transition focus:border-blue-400 focus:ring-1 focus:ring-blue-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
-                @click="isUpstreamSelectorOpen = !isUpstreamSelectorOpen"
-              >
-                <span v-if="selectedUpstream" class="min-w-0">
-                  <span class="flex items-center gap-2">
-                    <span class="h-2 w-2 rounded-full bg-emerald-500"></span>
-                    <span class="font-medium text-gray-950 dark:text-gray-100">{{ selectedUpstream.name }}</span>
-                  </span>
-                  <span class="mt-1 block truncate text-xs text-gray-500 dark:text-gray-400">{{ selectedUpstream.baseUrl }}</span>
-                </span>
-                <span v-else class="text-gray-500 dark:text-gray-400">{{ t('models.placeholders.selectUpstream') }}</span>
-                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4 shrink-0 text-gray-400 transition" :class="isUpstreamSelectorOpen ? 'rotate-180' : ''">
-                  <path d="m5 8 5 5 5-5" stroke-linecap="round" stroke-linejoin="round" />
-                </svg>
-              </button>
-
-              <div
-                v-if="isUpstreamSelectorOpen"
-                class="absolute z-20 mt-1 max-h-64 w-full overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-gray-700 dark:bg-gray-900"
-              >
-                <button
-                  v-for="item in activeUpstreams"
-                  :key="item.id"
-                  type="button"
-                  class="flex w-full items-center gap-3 px-3 py-2 text-left text-sm transition hover:bg-gray-50 dark:hover:bg-gray-800"
-                  :class="selectedUpstreamId === item.id ? 'bg-blue-50 dark:bg-blue-950/30' : ''"
-                  @click="selectUpstream(item.id)"
-                >
-                  <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
-                  <span class="min-w-0 flex-1">
-                    <span class="truncate font-medium text-gray-900 dark:text-gray-100">{{ item.name }}</span>
-                    <span class="block truncate text-xs text-gray-400 dark:text-gray-500">{{ item.baseUrl }}</span>
-                  </span>
-                </button>
-                <div
-                  v-if="!activeUpstreams.length"
-                  class="px-3 py-4 text-center text-xs text-gray-400 dark:text-gray-500"
-                >
-                  暂无可用上游渠道，请先到管理员设置中新增并保存。
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="mt-3 flex flex-wrap gap-2">
-            <button
-              type="button"
-              class="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-              :disabled="isFetchingRemoteModels || !canFetchRemoteModels"
-              @click="fetchRemoteModels"
-            >
-              {{ isFetchingRemoteModels ? t('models.fetchingRemoteModels') : t('models.fetchModelsAction') }}
-            </button>
-            <button
-              type="button"
-              class="rounded-lg border border-gray-200 px-4 py-2 text-sm text-gray-600 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800"
-              :disabled="!canAddSelectedRemoteModels"
-              @click="addSelectedRemoteModels"
-            >
-              {{ isAddingRemoteModels ? t('common.saving') : t('models.addSelected') }}
-            </button>
-            <button
-              type="button"
-              class="rounded-lg border border-gray-200 px-4 py-2 text-sm text-gray-600 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800"
-              :disabled="!selectableRemoteModels.length"
-              @click="toggleSelectAllRemoteModels"
-            >
-              {{ areAllRemoteModelsSelected ? t('common.clear') : t('models.selectAllAvailable') }}
-            </button>
-          </div>
-
-          <div
-            v-if="remoteFetchError"
-            class="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
-          >
-            {{ remoteFetchError }}
-          </div>
-
-          <div
-            v-else-if="remoteModels.length"
-            class="mt-3 rounded-lg border border-gray-200 dark:border-gray-800"
-          >
-            <div class="border-b border-gray-100 px-3 py-2 text-xs font-medium text-gray-500 dark:border-gray-800 dark:text-gray-400">
-              {{ t('models.remoteListTitle', { count: remoteModels.length }) }}
-            </div>
-            <div class="divide-y divide-gray-100 dark:divide-gray-800">
-              <div
-                v-for="model in remoteModels"
-                :key="model.id"
-                class="flex items-center gap-3 px-3 py-2.5 transition hover:bg-gray-50 dark:hover:bg-gray-900/50"
-              >
-                <input
-                  :checked="selectedRemoteModelIds.includes(model.id)"
-                  :disabled="model.isAdded"
-                  type="checkbox"
-                  class="h-4 w-4 rounded border-gray-300"
-                  @change="toggleRemoteSelection(model.id)"
-                />
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-center gap-2">
-                    <span class="truncate text-sm font-medium text-gray-900 dark:text-gray-100">{{ model.name }}</span>
-                    <span v-if="model.isAdded" class="text-xs text-emerald-600 dark:text-emerald-400">{{ t('models.alreadyAdded') }}</span>
-                  </div>
-                  <div class="truncate font-mono text-xs text-gray-400 dark:text-gray-500">{{ model.id }}</div>
-                </div>
-                <span class="shrink-0 text-xs text-gray-400 dark:text-gray-500">{{ model.provider }}</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
     </div>
 
     <!-- Model Form Modal -->
@@ -1145,10 +1025,8 @@ onBeforeUnmount(() => {
       <div
         v-if="isFormModalOpen"
         class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 px-4 py-8"
-        @click.self="closeFormModal"
-        @keydown.escape="closeFormModal"
       >
-        <div class="relative w-full max-w-3xl rounded-xl border border-gray-200 bg-white shadow-2xl dark:border-gray-800 dark:bg-gray-950">
+        <div class="relative w-full max-w-5xl rounded-xl border border-gray-200 bg-white shadow-2xl dark:border-gray-800 dark:bg-gray-950">
           <!-- Header -->
           <div class="flex items-center justify-between border-b border-gray-100 px-6 py-4 dark:border-gray-850">
             <div>
@@ -1180,6 +1058,110 @@ onBeforeUnmount(() => {
             </div>
 
             <form v-else @submit.prevent="handleSubmit">
+              <section
+                v-if="isCreateMode"
+                class="mb-5 rounded-xl border border-blue-100 bg-blue-50/60 p-4 dark:border-blue-900/50 dark:bg-blue-950/20"
+              >
+                <div class="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+                  <div>
+                    <h3 class="text-sm font-semibold text-gray-900 dark:text-gray-100">{{ t('models.fetchConfigTitle') }}</h3>
+                    <p class="mt-1 text-xs leading-5 text-gray-600 dark:text-gray-300">{{ t('models.fetchConfigDescription') }}</p>
+                  </div>
+                  <div class="flex shrink-0 flex-wrap gap-2">
+                    <button
+                      type="button"
+                      class="rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                      :disabled="isFetchingRemoteModels || !canFetchRemoteModels"
+                      @click="fetchRemoteModels"
+                    >
+                      {{ isFetchingRemoteModels ? t('models.fetchingRemoteModels') : t('models.fetchModelsAction') }}
+                    </button>
+                    <button
+                      type="button"
+                      class="rounded-lg border border-gray-200 bg-white px-3.5 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-700 dark:bg-gray-950 dark:text-gray-200 dark:hover:bg-gray-900"
+                      :disabled="!canAddSelectedRemoteModels"
+                      @click="addSelectedRemoteModels"
+                    >
+                      {{ isAddingRemoteModels ? t('common.saving') : t('models.addSelected') }}
+                    </button>
+                    <button
+                      type="button"
+                      class="rounded-lg border border-gray-200 bg-white px-3.5 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-700 dark:bg-gray-950 dark:text-gray-200 dark:hover:bg-gray-900"
+                      :disabled="!selectableRemoteModels.length"
+                      @click="toggleSelectAllRemoteModels"
+                    >
+                      {{ areAllRemoteModelsSelected ? t('common.clear') : t('models.selectAllAvailable') }}
+                    </button>
+                  </div>
+                </div>
+
+                <label class="mt-4 block">
+                  <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.upstream') }}</span>
+                  <select
+                    v-model="selectedUpstreamId"
+                    class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-900 outline-none transition focus:border-blue-400 focus:ring-1 focus:ring-blue-400 dark:border-gray-700 dark:bg-gray-950 dark:text-gray-100"
+                    @change="selectUpstream(selectedUpstreamId)"
+                  >
+                    <option value="">{{ t('models.placeholders.selectUpstream') }}</option>
+                    <option
+                      v-for="item in activeUpstreams"
+                      :key="item.id"
+                      :value="item.id"
+                    >
+                      {{ item.name }} · {{ item.baseUrl }}
+                    </option>
+                  </select>
+                </label>
+
+                <div
+                  v-if="!activeUpstreams.length"
+                  class="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
+                >
+                  暂无可用上游渠道，请先到管理员设置中新增并保存。
+                </div>
+
+                <div
+                  v-if="remoteFetchError"
+                  class="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+                >
+                  {{ remoteFetchError }}
+                </div>
+
+                <div
+                  v-else-if="remoteModels.length"
+                  class="mt-3 overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-950"
+                >
+                  <div class="flex items-center justify-between border-b border-gray-100 px-3 py-2 text-xs font-medium text-gray-500 dark:border-gray-800 dark:text-gray-400">
+                    <span>{{ t('models.remoteListTitle', { count: remoteModels.length }) }}</span>
+                    <span v-if="selectedRemoteModels.length">{{ selectedRemoteModels.length }} selected</span>
+                  </div>
+                  <div class="max-h-72 divide-y divide-gray-100 overflow-y-auto dark:divide-gray-800">
+                    <label
+                      v-for="model in remoteModels"
+                      :key="model.id"
+                      class="flex cursor-pointer items-center gap-3 px-3 py-2.5 transition hover:bg-gray-50 dark:hover:bg-gray-900/50"
+                      :class="model.isAdded ? 'cursor-not-allowed opacity-60' : ''"
+                    >
+                      <input
+                        :checked="selectedRemoteModelIds.includes(model.id)"
+                        :disabled="model.isAdded"
+                        type="checkbox"
+                        class="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                        @change="toggleRemoteSelection(model.id)"
+                      />
+                      <div class="min-w-0 flex-1">
+                        <div class="flex items-center gap-2">
+                          <span class="truncate text-sm font-medium text-gray-900 dark:text-gray-100">{{ model.name }}</span>
+                          <span v-if="model.isAdded" class="text-xs text-emerald-600 dark:text-emerald-400">{{ t('models.alreadyAdded') }}</span>
+                        </div>
+                        <div class="truncate font-mono text-xs text-gray-400 dark:text-gray-500">{{ model.id }}</div>
+                      </div>
+                      <span class="shrink-0 text-xs text-gray-400 dark:text-gray-500">{{ model.provider }}</span>
+                    </label>
+                  </div>
+                </div>
+              </section>
+
               <!-- Timestamps (edit only) -->
               <div v-if="isEditMode && currentModelDetail" class="mb-5 grid gap-3 text-xs text-gray-500 dark:text-gray-400 md:grid-cols-2">
                 <div class="rounded-lg border border-gray-200 px-3 py-2 dark:border-gray-800">
@@ -1262,6 +1244,26 @@ onBeforeUnmount(() => {
               <div class="mb-5">
                 <h3 class="mb-3 text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">连接配置</h3>
                 <div class="grid gap-3 md:grid-cols-2">
+                  <label class="block md:col-span-2">
+                    <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.upstream') }}</span>
+                    <select
+                      v-model="form.upstreamId"
+                      class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-900 outline-none transition focus:border-blue-400 focus:ring-1 focus:ring-blue-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
+                      @change="handleFormUpstreamChange"
+                    >
+                      <option value="">不绑定上游渠道</option>
+                      <option
+                        v-for="item in activeUpstreams"
+                        :key="item.id"
+                        :value="item.id"
+                      >
+                        {{ item.name }} · {{ item.baseUrl }}
+                      </option>
+                    </select>
+                    <span class="mt-1.5 block text-xs text-gray-500 dark:text-gray-400">
+                      选择已保存的上游渠道后，聊天请求会按该渠道路由；下方 Base URL 和 API Key 仅用于特殊覆盖。
+                    </span>
+                  </label>
                   <div class="block">
                     <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.endpointMode') }}</span>
                     <div class="grid grid-cols-3 gap-1 rounded-lg bg-gray-100 p-0.5 dark:bg-gray-900">

@@ -1,15 +1,19 @@
 import type { RouteRecordRaw } from 'vue-router'
 import type { SessionUser } from '@/types'
+import { canAccessAdmin } from '@/utils/permissions'
 import { createRouter, createWebHistory } from 'vue-router'
 
 declare module 'vue-router' {
   interface RouteMeta {
     requiresAuth?: boolean
     requiresAdmin?: boolean
+    hideForAdmin?: boolean
     layout?: 'default' | 'none'
     title?: string
   }
 }
+
+const ADMIN_HOME_ROUTE = { name: 'AdminSettings', params: { tab: 'general' } }
 
 const routes: RouteRecordRaw[] = [
   {
@@ -27,13 +31,13 @@ const routes: RouteRecordRaw[] = [
         path: '',
         name: 'Home',
         component: () => import('@/views/home/HomeView.vue'),
-        meta: { requiresAuth: false },
+        meta: { requiresAuth: false, hideForAdmin: true },
       },
       {
         path: 'c/:chatId',
         name: 'Chat',
         component: () => import('@/views/chat/ChatView.vue'),
-        meta: { requiresAuth: false },
+        meta: { requiresAuth: false, hideForAdmin: true },
         props: true,
       },
       {
@@ -161,7 +165,11 @@ router.beforeEach((to, _from, next) => {
     return next({ name: 'Home' })
   }
 
-  if (to.meta.requiresAdmin && sessionUser?.role !== 'admin') {
+  if (to.meta.hideForAdmin && canAccessAdmin(sessionUser)) {
+    return next(ADMIN_HOME_ROUTE)
+  }
+
+  if (to.meta.requiresAdmin && !canAccessAdmin(sessionUser)) {
     return next({ name: 'Home' })
   }
 

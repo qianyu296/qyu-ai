@@ -30,7 +30,7 @@ export interface UserGroup {
   id: string
   name: string
   description: string
-  permissions: Record<string, boolean>
+  permissions: Record<string, unknown>
 }
 
 export interface AdminUserListItem {

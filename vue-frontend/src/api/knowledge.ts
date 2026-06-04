@@ -1,9 +1,12 @@
 import type {
   AddFileToKnowledgeRequest,
+  CreateKnowledgeRelationRequest,
   CreateKnowledgeRequest,
   KnowledgeChunkItem,
   KnowledgeBase,
   KnowledgeFile,
+  KnowledgeGraphResponse,
+  KnowledgeRelation,
   RetrievalConfigResponse,
   RetrievalDebugQueryRequest,
   RetrievalDebugQueryResponse,
@@ -196,6 +199,27 @@ export const knowledgeApi = {
     )
     const items = Array.isArray(response) ? response : response.items ?? []
     return items.map(normalizeChunkItem)
+  },
+
+  getGraph(
+    id: string,
+    params?: {
+      chunk_limit?: number
+    }
+  ): Promise<KnowledgeGraphResponse> {
+    return apiClient.get(`/knowledge/${id}/graph`, params)
+  },
+
+  listRelations(id: string): Promise<KnowledgeRelation[]> {
+    return apiClient.get(`/knowledge/${id}/relations`)
+  },
+
+  createRelation(id: string, body: CreateKnowledgeRelationRequest): Promise<KnowledgeRelation> {
+    return apiClient.post(`/knowledge/${id}/relations`, body)
+  },
+
+  deleteRelation(id: string, relationId: string): Promise<void> {
+    return apiClient.del(`/knowledge/${id}/relations/${relationId}`)
   },
 
   listFiles(

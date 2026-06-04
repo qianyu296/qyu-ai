@@ -12,6 +12,7 @@ const authStore = useAuthStore()
 const authGate = useAuthGateStore()
 const route = useRoute()
 const router = useRouter()
+const adminHomeRoute = { name: 'AdminSettings' as const, params: { tab: 'general' } }
 
 function removeSplashScreen() {
   const splash = document.getElementById('splash-screen')
@@ -30,6 +31,9 @@ onMounted(async () => {
   try {
     const session = await authApi.getSession()
     authStore.setAuth(authStore.token, session)
+    if (authStore.canAccessAdmin && (route.name === 'Home' || route.name === 'Chat')) {
+      await router.replace(adminHomeRoute)
+    }
   } catch {
     authStore.clearAuth()
   }
@@ -46,6 +50,11 @@ watch(
       ? route.query.redirect
       : null
     const signedIn = await authGate.requestSignIn()
+
+    if (signedIn && authStore.canAccessAdmin) {
+      await router.replace(adminHomeRoute)
+      return
+    }
 
     if (signedIn && redirect) {
       await router.replace(redirect)

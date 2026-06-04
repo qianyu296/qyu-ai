@@ -30,20 +30,21 @@ const accountMenuRef = useTemplateRef<HTMLDivElement>('accountMenuRef')
 const isAccountMenuOpen = ref(false)
 const isLoggingOut = ref(false)
 const isRail = computed(() => uiStore.sidebarCollapsed)
+const homePath = computed(() => authStore.canAccessAdmin ? '/admin/settings/general' : '/')
 const displayName = computed(() => authStore.user?.name || authStore.user?.email || t('common.user'))
 
 const navItems = computed(() => {
+  if (authStore.canAccessAdmin) {
+    return [
+      { label: t('sidebar.adminSettings'), to: '/admin/settings/general', icon: 'admin-settings' },
+      { label: t('sidebar.users'), to: '/admin/users/overview', icon: 'users' },
+    ]
+  }
+
   const items = [
     { label: t('sidebar.knowledge'), to: '/workspace/knowledge', icon: 'knowledge' },
     { label: t('sidebar.prompts'), to: '/workspace/prompts', icon: 'prompts' },
   ]
-
-  if (authStore.isAdmin) {
-    items.push(
-      { label: t('sidebar.adminSettings'), to: '/admin/settings/general', icon: 'admin-settings' },
-      { label: t('sidebar.users'), to: '/admin/users/overview', icon: 'users' },
-    )
-  }
 
   return items
 })
@@ -72,7 +73,7 @@ const filteredUnpinnedChats = computed(() => {
 })
 
 async function loadChats() {
-  if (!authStore.isAuthenticated) {
+  if (!authStore.isAuthenticated || authStore.canAccessAdmin) {
     chatStore.setChatList([])
     return
   }
@@ -97,6 +98,11 @@ async function loadChats() {
 }
 
 async function createNewChat() {
+  if (authStore.canAccessAdmin) {
+    await router.push(homePath.value)
+    return
+  }
+
   if (!authStore.isAuthenticated) {
     const signedIn = await authGate.requestSignIn({
       title: t('auth.modal.title'),
@@ -153,6 +159,11 @@ async function createNewChat() {
 }
 
 async function navigateToChat(chatId: string) {
+  if (authStore.canAccessAdmin) {
+    await router.push(homePath.value)
+    return
+  }
+
   await router.push(`/c/${chatId}`)
 }
 
@@ -307,12 +318,21 @@ onBeforeUnmount(() => {
 watch(
   () => authStore.isAuthenticated,
   (isAuthenticated) => {
-    if (isAuthenticated) {
+    if (isAuthenticated && !authStore.canAccessAdmin) {
       void loadChats()
       return
     }
 
     chatStore.setChatList([])
+  }
+)
+
+watch(
+  () => authStore.canAccessAdmin,
+  (canAccessAdmin) => {
+    if (canAccessAdmin) {
+      chatStore.setChatList([])
+    }
   }
 )
 </script>
@@ -335,7 +355,7 @@ watch(
           :class="isRail ? 'gap-2 px-2.5 md:w-10 md:gap-0 md:px-0' : 'gap-2 px-2.5'"
           :aria-label="t('sidebar.home')"
           title="QYU.AI"
-          @click="router.push('/')"
+          @click="router.push(homePath)"
         >
           <span class="grid h-5 w-5 place-items-center rounded-lg bg-gradient-to-br from-blue-500 via-cyan-400 to-emerald-300 text-[11px] font-semibold text-white shadow-sm shadow-blue-500/20">Q</span>
           <span class="translate-y-[0.5px] text-sm font-semibold tracking-tight" :class="isRail ? 'md:hidden' : ''">QYU.AI</span>
@@ -356,6 +376,7 @@ watch(
       </div>
 
       <button
+        v-if="!authStore.canAccessAdmin"
         class="group flex w-full items-center rounded-2xl text-left text-sm text-gray-800 transition hover:bg-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/25 dark:text-gray-200 dark:hover:bg-gray-900"
         :class="isRail ? 'h-10 gap-3 px-2.5 md:justify-center md:px-0' : 'gap-3 px-2.5 py-2'"
         :disabled="isCreatingChat"
@@ -370,6 +391,7 @@ watch(
       </button>
 
       <button
+        v-if="!authStore.canAccessAdmin"
         class="group mt-0.5 flex w-full items-center rounded-2xl text-left text-sm text-gray-800 transition hover:bg-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/25 dark:text-gray-200 dark:hover:bg-gray-900"
         :class="isRail ? 'h-10 gap-3 px-2.5 md:justify-center md:px-0' : 'gap-3 px-2.5 py-2'"
         :title="t('sidebar.search')"
@@ -382,7 +404,7 @@ watch(
         <span class="flex-1 translate-y-[0.5px]" :class="isRail ? 'md:hidden' : ''">{{ t('sidebar.search') }}</span>
       </button>
 
-      <div v-if="showSearchInput" class="px-2.5 pb-1 pt-2" :class="isRail ? 'md:hidden' : ''">
+      <div v-if="showSearchInput && !authStore.canAccessAdmin" class="px-2.5 pb-1 pt-2" :class="isRail ? 'md:hidden' : ''">
         <input
           ref="sidebarSearchRef"
           v-model="searchQuery"
@@ -491,11 +513,11 @@ watch(
       </div>
     </div>
 
-    <div v-if="chatStore.folderList.length" class="space-y-2 border-b border-gray-200 p-3 dark:border-gray-800" :class="isRail ? 'md:hidden' : ''">
+    <div v-if="!authStore.canAccessAdmin && chatStore.folderList.length" class="space-y-2 border-b border-gray-200 p-3 dark:border-gray-800" :class="isRail ? 'md:hidden' : ''">
       <SidebarFolder v-for="folder in chatStore.folderList" :key="folder.id" :folder="folder" />
     </div>
 
-    <div class="flex-1 overflow-y-auto p-3" :class="isRail ? 'md:hidden' : ''">
+    <div v-if="!authStore.canAccessAdmin" class="flex-1 overflow-y-auto p-3" :class="isRail ? 'md:hidden' : ''">
       <div v-if="chatStore.isLoadingList" class="py-8 text-center text-sm text-gray-500 dark:text-gray-400">
         {{ t('sidebar.loadingChats') }}
       </div>
@@ -549,7 +571,7 @@ watch(
       </div>
     </div>
 
-    <div v-if="isRail" class="hidden flex-1 md:block"></div>
+    <div v-if="isRail || authStore.canAccessAdmin" class="hidden flex-1 md:block"></div>
 
     <div
       ref="accountMenuRef"

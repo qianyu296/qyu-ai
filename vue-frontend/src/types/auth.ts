@@ -16,7 +16,7 @@ export interface SessionUser {
   name: string
   email: string
   role: 'admin' | 'user' | 'pending'
-  permissions: Record<string, boolean>
+  permissions: Record<string, unknown>
   profile_image_url: string | null
   created_at: number
   updated_at: number
