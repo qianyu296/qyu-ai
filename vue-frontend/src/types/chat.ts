@@ -152,6 +152,8 @@ export interface ChatCompressionEvent {
 export interface McpImageGenerationEvent {
   type?: 'mcp_tool_start' | 'mcp_tool_result'
   category?: 'image' | string
+  media_type?: 'image' | 'audio' | 'video' | string
+  mediaType?: 'image' | 'audio' | 'video' | string
   status?: 'generating' | 'done' | 'pending' | 'timeout' | 'unavailable' | 'error' | string
   message?: string
   error_message?: string
@@ -165,6 +167,8 @@ export interface McpImageGenerationEvent {
   pollingToolName?: string
   arguments?: Record<string, unknown>
   result?: Record<string, unknown>
+  task_ids?: string[]
+  taskIds?: string[]
   poll_count?: number
   pollCount?: number
   taskPending?: boolean
@@ -294,6 +298,8 @@ export interface ChatCompletionRequest {
 export interface StreamDelta {
   type?: 'mcp_tool_start' | 'mcp_tool_result' | string
   category?: string
+  media_type?: string
+  mediaType?: string
   status?: string
   message?: string
   error_message?: string
@@ -308,6 +314,8 @@ export interface StreamDelta {
   polling_tool_name?: string
   arguments?: Record<string, unknown>
   result?: Record<string, unknown>
+  task_ids?: string[]
+  taskIds?: string[]
   poll_count?: number
   taskPending?: boolean
   completed?: boolean

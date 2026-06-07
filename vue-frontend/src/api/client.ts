@@ -91,6 +91,14 @@ class ApiClient {
     })
   }
 
+  async put<T>(path: string, body?: unknown) {
+    const url = path.startsWith('http') ? path : `${this.baseUrl}${path}`
+    return this.request<T>(url, {
+      method: 'PUT',
+      body: body ? JSON.stringify(body) : undefined,
+    })
+  }
+
   async del<T>(path: string) {
     const url = path.startsWith('http') ? path : `${this.baseUrl}${path}`
     return this.request<T>(url, { method: 'DELETE' })

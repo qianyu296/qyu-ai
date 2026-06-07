@@ -4,10 +4,7 @@ import { openaiApi, type OpenAiUpstreamItem } from '@/api/openai'
 import { systemApi } from '@/api/system'
 import AppSelect from '@/components/common/AppSelect.vue'
 import AdminTopNav from '@/components/layout/AdminTopNav.vue'
-import { useDialog } from '@/composables/useDialog'
 import { useRedirectNavigation } from '@/composables/useRedirectNavigation'
-import McpView from '@/views/admin/McpView.vue'
-import ModelsView from '@/views/workspace/ModelsView.vue'
 import type {
   AdminConfig,
   ApiError,
@@ -36,8 +33,6 @@ interface GroupOption {
   description?: string
 }
 
-type UpstreamDraft = OpenAiUpstreamItem
-
 type ToggleKey =
   | 'ENABLE_COMMUNITY_SHARING'
   | 'ENABLE_MESSAGE_RATING'
@@ -58,16 +53,12 @@ const props = withDefaults(defineProps<{
 })
 const { route, router, replaceWithCurrentRedirect } = useRedirectNavigation('/')
 const { t } = useI18n()
-const { confirm } = useDialog()
 
 const adminTabs: AdminTab[] = [
   { id: 'general', label: 'adminSettings.tabs.general', keywords: ['general', 'auth', 'features'], implemented: true },
   { id: 'email', label: 'adminSettings.tabs.email', keywords: ['email', 'smtp', 'verification'], implemented: true },
-  { id: 'connections', label: 'adminSettings.tabs.connections', keywords: ['connections', 'api', 'openai'], implemented: false },
-  { id: 'models', label: 'adminSettings.tabs.models', keywords: ['models', 'workspace'], implemented: true },
   { id: 'evaluations', label: 'adminSettings.tabs.evaluations', keywords: ['evaluations', 'feedback'], implemented: false },
-  { id: 'mcp', label: 'adminSettings.tabs.mcp', keywords: ['mcp', 'tools', 'agent'], implemented: true },
-  { id: 'integrations', label: 'adminSettings.tabs.integrations', keywords: ['integrations', 'tools'], implemented: false },
+  { id: 'integrations', label: 'adminSettings.tabs.integrations', keywords: ['integrations', 'tools'], implemented: true },
   { id: 'documents', label: 'adminSettings.tabs.documents', keywords: ['documents', 'rag', 'knowledge'], implemented: true },
   { id: 'web', label: 'adminSettings.tabs.web', keywords: ['web', 'search'], implemented: false },
   { id: 'code-execution', label: 'adminSettings.tabs.codeExecution', keywords: ['code', 'sandbox'], implemented: false },
@@ -93,7 +84,6 @@ const featureRows: Array<{ key: ToggleKey; label: string; note?: string }> = [
 
 const isLoading = ref(true)
 const isSaving = ref(false)
-const isSavingUpstreams = ref(false)
 const isLoadingRag = ref(false)
 const isSavingRag = ref(false)
 const isTestingEmbedding = ref(false)
@@ -104,9 +94,6 @@ const form = ref<AdminConfig>(createDefaultConfig())
 const webhookUrl = ref('')
 const groups = ref<GroupOption[]>([])
 const upstreams = ref<OpenAiUpstreamItem[]>([])
-const defaultUpstreamId = ref('')
-const upstreamDraft = ref<UpstreamDraft | null>(null)
-const editingUpstreamId = ref('')
 const retrievalConfig = ref<RetrievalConfigResponse>({
   provider: 'qdrant',
   topK: 4,
@@ -130,6 +117,9 @@ const embeddingConfig = ref<RetrievalEmbeddingConfigResponse>({
 const querySettings = ref<RetrievalQuerySettingsResponse | null>(null)
 const rerankingConfig = ref<RetrievalRerankingConfigResponse | null>(null)
 const embeddingTestResult = ref<RetrievalEmbeddingConnectionTestResponse | null>(null)
+const mcpMetadataAiModels = ref<string[]>([])
+const isFetchingMcpMetadataAiModels = ref(false)
+const mcpMetadataAiModelError = ref('')
 const contentSectionRef = useTemplateRef<HTMLElement>('contentSectionRef')
 
 function normalizeRetrievalConfig(payload?: Partial<RetrievalConfigResponse> | null): RetrievalConfigResponse {
@@ -223,6 +213,12 @@ function createDefaultConfig(): AdminConfig {
     PYTHON_AI_GATEWAY_CONNECT_TIMEOUT_MS: 5000,
     PYTHON_AI_GATEWAY_READ_TIMEOUT_MS: 120000,
     PYTHON_AI_GATEWAY_MCP_AGENT_ENABLED: true,
+    MCP_METADATA_AI_ENABLED: false,
+    MCP_METADATA_AI_MODE: 'upstream',
+    MCP_METADATA_AI_UPSTREAM_ID: '',
+    MCP_METADATA_AI_MODEL: '',
+    MCP_METADATA_AI_BASE_URL: '',
+    MCP_METADATA_AI_API_KEY: '',
   }
 }
 
@@ -286,6 +282,12 @@ function normalizeAdminConfig(payload?: Partial<AdminConfig> | null): AdminConfi
     PYTHON_AI_GATEWAY_CONNECT_TIMEOUT_MS: payload?.PYTHON_AI_GATEWAY_CONNECT_TIMEOUT_MS ?? defaults.PYTHON_AI_GATEWAY_CONNECT_TIMEOUT_MS,
     PYTHON_AI_GATEWAY_READ_TIMEOUT_MS: payload?.PYTHON_AI_GATEWAY_READ_TIMEOUT_MS ?? defaults.PYTHON_AI_GATEWAY_READ_TIMEOUT_MS,
     PYTHON_AI_GATEWAY_MCP_AGENT_ENABLED: payload?.PYTHON_AI_GATEWAY_MCP_AGENT_ENABLED ?? defaults.PYTHON_AI_GATEWAY_MCP_AGENT_ENABLED,
+    MCP_METADATA_AI_ENABLED: payload?.MCP_METADATA_AI_ENABLED ?? defaults.MCP_METADATA_AI_ENABLED,
+    MCP_METADATA_AI_MODE: payload?.MCP_METADATA_AI_MODE ?? defaults.MCP_METADATA_AI_MODE,
+    MCP_METADATA_AI_UPSTREAM_ID: payload?.MCP_METADATA_AI_UPSTREAM_ID ?? '',
+    MCP_METADATA_AI_MODEL: payload?.MCP_METADATA_AI_MODEL ?? '',
+    MCP_METADATA_AI_BASE_URL: payload?.MCP_METADATA_AI_BASE_URL ?? '',
+    MCP_METADATA_AI_API_KEY: payload?.MCP_METADATA_AI_API_KEY ?? '',
   }
 }
 
@@ -303,6 +305,11 @@ function buildPayload() {
     RESPONSE_WATERMARK: toNullableString(form.value.RESPONSE_WATERMARK),
     PYTHON_AI_GATEWAY_BASE_URL: form.value.PYTHON_AI_GATEWAY_BASE_URL?.trim() || '',
     PYTHON_AI_GATEWAY_API_KEY: form.value.PYTHON_AI_GATEWAY_API_KEY?.trim() || '',
+    MCP_METADATA_AI_MODE: form.value.MCP_METADATA_AI_MODE === 'custom' ? 'custom' : 'upstream',
+    MCP_METADATA_AI_UPSTREAM_ID: form.value.MCP_METADATA_AI_UPSTREAM_ID?.trim() || '',
+    MCP_METADATA_AI_MODEL: form.value.MCP_METADATA_AI_MODEL?.trim() || '',
+    MCP_METADATA_AI_BASE_URL: form.value.MCP_METADATA_AI_BASE_URL?.trim() || '',
+    MCP_METADATA_AI_API_KEY: form.value.MCP_METADATA_AI_API_KEY?.trim() || '',
   } satisfies AdminConfig
 }
 
@@ -320,129 +327,6 @@ function normalizeUpstreams(items?: OpenAiUpstreamItem[] | null) {
       enabled: item.enabled !== false,
     }))
     .filter((item) => item.baseUrl && item.apiKey)
-}
-
-function createUpstreamDraft(): UpstreamDraft {
-  return {
-    id: `upstream_${Date.now()}`,
-    name: '',
-    baseUrl: '',
-    apiKey: '',
-    enabled: true,
-  }
-}
-
-function beginAddUpstream() {
-  upstreamDraft.value = createUpstreamDraft()
-  editingUpstreamId.value = ''
-}
-
-function cancelAddUpstream() {
-  upstreamDraft.value = null
-}
-
-async function saveUpstreamConfig(
-  nextUpstreams = upstreams.value,
-  nextDefaultUpstreamId = defaultUpstreamId.value,
-  successMessage = '上游渠道已保存',
-) {
-  const normalizedUpstreams = normalizeUpstreams(nextUpstreams)
-  if (normalizedUpstreams.length !== nextUpstreams.length) {
-    toast.error('请补全上游渠道的 Base URL 和 API Key 后再保存')
-    return false
-  }
-
-  isSavingUpstreams.value = true
-  try {
-    const response = await openaiApi.updateConfig({
-      ENABLE_OPENAI_API: normalizedUpstreams.length > 0,
-      OPENAI_API_BASE_URLS: normalizedUpstreams.map((item) => item.baseUrl),
-      OPENAI_API_KEYS: normalizedUpstreams.map((item) => item.apiKey),
-      OPENAI_API_CONFIGS: {},
-      OPENAI_UPSTREAMS: normalizedUpstreams,
-      OPENAI_DEFAULT_UPSTREAM_ID: nextDefaultUpstreamId || normalizedUpstreams[0]?.id || '',
-    })
-
-    upstreams.value = normalizeUpstreams(response.OPENAI_UPSTREAMS)
-    defaultUpstreamId.value = response.OPENAI_DEFAULT_UPSTREAM_ID ?? upstreams.value[0]?.id ?? ''
-    toast.success(successMessage)
-    return true
-  } catch (error) {
-    toast.error(getErrorMessage(error))
-    return false
-  } finally {
-    isSavingUpstreams.value = false
-  }
-}
-
-async function confirmAddUpstream() {
-  if (!upstreamDraft.value) {
-    return
-  }
-
-  const [normalized] = normalizeUpstreams([upstreamDraft.value])
-  if (!normalized) {
-    toast.error('请填写完整的渠道名称、Base URL 和 API Key')
-    return
-  }
-
-  const nextUpstreams = [...upstreams.value, normalized]
-  const nextDefaultUpstreamId = defaultUpstreamId.value || normalized.id
-  const saved = await saveUpstreamConfig(nextUpstreams, nextDefaultUpstreamId, '上游渠道已新增')
-  if (saved) {
-    upstreamDraft.value = null
-  }
-}
-
-function beginEditUpstream(id: string) {
-  editingUpstreamId.value = editingUpstreamId.value === id ? '' : id
-  upstreamDraft.value = null
-}
-
-async function confirmEditUpstream(item: OpenAiUpstreamItem) {
-  const [normalized] = normalizeUpstreams([item])
-  if (!normalized) {
-    toast.error('请填写完整的渠道名称、Base URL 和 API Key')
-    return
-  }
-
-  const nextUpstreams = upstreams.value.map((upstream) => (
-    upstream.id === item.id ? normalized : upstream
-  ))
-  const saved = await saveUpstreamConfig(nextUpstreams, defaultUpstreamId.value, '上游渠道已更新')
-  if (saved) {
-    editingUpstreamId.value = ''
-  }
-}
-
-async function removeUpstream(id: string) {
-  const target = upstreams.value.find((item) => item.id === id)
-  const confirmed = await confirm({
-    title: '删除上游渠道',
-    description: `确认删除上游渠道“${target?.name ?? id}”吗？删除后模型拉取和 Embedding 选择将不能再使用这个渠道。`,
-    confirmLabel: '确认删除',
-    cancelLabel: '取消',
-    tone: 'danger',
-  })
-  if (!confirmed) {
-    return
-  }
-
-  const nextUpstreams = upstreams.value.filter((item) => item.id !== id)
-  const nextDefaultUpstreamId = defaultUpstreamId.value === id
-    ? nextUpstreams[0]?.id ?? ''
-    : defaultUpstreamId.value
-  const saved = await saveUpstreamConfig(nextUpstreams, nextDefaultUpstreamId, '上游渠道已删除')
-  if (saved && editingUpstreamId.value === id) {
-    editingUpstreamId.value = ''
-  }
-  if (saved) {
-    await loadSettings()
-  }
-}
-
-async function setDefaultUpstream(id: string) {
-  await saveUpstreamConfig(upstreams.value, id, '默认上游渠道已更新')
 }
 
 const selectedEmbeddingUpstreamId = computed({
@@ -493,6 +377,76 @@ const embeddingUpstreamOptions = computed(() => [
     })),
 ])
 
+const mcpMetadataAiUpstreamOptions = computed(() => [
+  { label: '跟随默认模型商', value: '' },
+  ...upstreams.value
+    .filter((upstream) => upstream.enabled !== false)
+    .map((upstream) => ({
+      label: `${upstream.name} · ${upstream.baseUrl}`,
+      value: upstream.id,
+    })),
+])
+
+const mcpMetadataAiModelOptions = computed(() => mcpMetadataAiModels.value.map((model) => ({
+  label: model,
+  value: model,
+})))
+
+function extractModelIds(payload: unknown) {
+  if (!payload || typeof payload !== 'object' || !('data' in payload)) {
+    return []
+  }
+  const data = (payload as { data?: unknown }).data
+  if (!Array.isArray(data)) {
+    return []
+  }
+  return data
+    .map((item) => {
+      if (!item || typeof item !== 'object' || !('id' in item)) {
+        return ''
+      }
+      const id = (item as { id?: unknown }).id
+      return typeof id === 'string' ? id.trim() : ''
+    })
+    .filter((id): id is string => Boolean(id))
+}
+
+async function fetchMcpMetadataAiModels() {
+  isFetchingMcpMetadataAiModels.value = true
+  mcpMetadataAiModelError.value = ''
+  mcpMetadataAiModels.value = []
+
+  try {
+    const mode = form.value.MCP_METADATA_AI_MODE === 'custom' ? 'custom' : 'upstream'
+    const payload = mode === 'custom'
+      ? await openaiApi.previewModelsByUpstream({
+          id: 'mcp_metadata_ai_custom',
+          name: 'MCP Metadata AI',
+          baseUrl: form.value.MCP_METADATA_AI_BASE_URL?.trim() || '',
+          apiKey: form.value.MCP_METADATA_AI_API_KEY?.trim() || '',
+          enabled: true,
+        })
+      : await openaiApi.getModelsByUpstreamId(
+          form.value.MCP_METADATA_AI_UPSTREAM_ID?.trim()
+          || upstreams.value.find((upstream) => upstream.enabled !== false)?.id
+          || '',
+        )
+    mcpMetadataAiModels.value = extractModelIds(payload)
+    if (!mcpMetadataAiModels.value.length) {
+      mcpMetadataAiModelError.value = '没有拉取到可用模型'
+      return
+    }
+    if (!form.value.MCP_METADATA_AI_MODEL || !mcpMetadataAiModels.value.includes(form.value.MCP_METADATA_AI_MODEL)) {
+      form.value.MCP_METADATA_AI_MODEL = mcpMetadataAiModels.value[0]
+    }
+    toast.success(`已拉取 ${mcpMetadataAiModels.value.length} 个模型`)
+  } catch (error) {
+    mcpMetadataAiModelError.value = getErrorMessage(error)
+  } finally {
+    isFetchingMcpMetadataAiModels.value = false
+  }
+}
+
 const filteredTabs = computed(() => {
   const query = search.value.trim().toLowerCase()
   if (!query) {
@@ -512,8 +466,6 @@ const selectedTab = computed(() => {
 const selectedTabMeta = computed(() => (
   adminTabs.find((item) => item.id === selectedTab.value) ?? adminTabs[0]
 ))
-const usesEmbeddedPage = computed(() => selectedTab.value === 'models' || selectedTab.value === 'mcp')
-const shouldShowSettingsGate = computed(() => !usesEmbeddedPage.value)
 const versionText = computed(() => version.value?.version ?? t('adminSettings.unknownVersion'))
 const canEditAdminEmail = computed(() => form.value.SHOW_ADMIN_DETAILS)
 const canEditApiRestrictions = computed(() => (
@@ -549,13 +501,9 @@ async function loadSettings() {
   groups.value = groupsResult.status === 'fulfilled' ? groupsResult.value : []
   if (openAiConfigResult[0].status === 'fulfilled') {
     upstreams.value = normalizeUpstreams(openAiConfigResult[0].value.OPENAI_UPSTREAMS)
-    defaultUpstreamId.value = openAiConfigResult[0].value.OPENAI_DEFAULT_UPSTREAM_ID ?? upstreams.value[0]?.id ?? ''
   } else {
     upstreams.value = []
-    defaultUpstreamId.value = ''
   }
-  upstreamDraft.value = null
-  editingUpstreamId.value = ''
   isLoading.value = false
 }
 
@@ -727,14 +675,14 @@ watch(
       </div>
 
       <div
-        v-if="shouldShowSettingsGate && isLoading"
+        v-if="isLoading"
         class="rounded-3xl border border-gray-200 bg-white p-8 text-center text-sm text-gray-500 dark:border-gray-800 dark:bg-gray-950 dark:text-gray-400"
       >
         {{ t('adminSettings.loading') }}
       </div>
 
       <div
-        v-else-if="shouldShowSettingsGate && loadError"
+        v-else-if="loadError"
         class="rounded-3xl bg-red-50 px-5 py-4 text-sm text-red-600 dark:bg-red-950/40 dark:text-red-300"
       >
         {{ loadError }}
@@ -777,10 +725,7 @@ watch(
 
         <section
           ref="contentSectionRef"
-          class="min-h-0 flex-1"
-          :class="usesEmbeddedPage
-            ? ''
-            : 'rounded-3xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-gray-950 lg:p-6'"
+          class="min-h-0 flex-1 rounded-3xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-gray-950 lg:p-6"
         >
         <form
           v-if="selectedTab === 'general'"
@@ -1263,210 +1208,6 @@ watch(
                 </div>
 
                 <div>
-                  <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">上游渠道管理</div>
-                  <div class="rounded-2xl border border-gray-200 bg-gray-50 p-4 dark:border-gray-800 dark:bg-gray-900/60">
-                    <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                      <div class="text-xs text-gray-500 dark:text-gray-400">
-                        这里维护可复用的模型上游渠道。模型页面会直接从这里选择渠道重新拉取模型，不需要重复填写 Base URL 和 API Key。
-                      </div>
-                      <button
-                        type="button"
-                        class="shrink-0 rounded-full bg-blue-600 px-4 py-2 text-xs font-medium text-white shadow-sm hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60"
-                        :disabled="!!upstreamDraft || isSavingUpstreams"
-                        @click="beginAddUpstream"
-                      >
-                        新增渠道
-                      </button>
-                    </div>
-
-                    <div
-                      v-if="upstreamDraft"
-                      class="mb-3 rounded-2xl border border-blue-200 bg-white p-4 shadow-sm dark:border-blue-900/70 dark:bg-gray-950"
-                    >
-                      <div class="mb-3 flex items-center justify-between">
-                        <div class="text-sm font-medium text-gray-900 dark:text-gray-100">新增上游渠道</div>
-                        <button
-                          type="button"
-                          class="text-xs text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
-                          @click="cancelAddUpstream"
-                        >
-                          取消
-                        </button>
-                      </div>
-
-                      <div class="grid gap-3 md:grid-cols-2">
-                        <label class="block">
-                          <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">渠道名称</div>
-                          <input
-                            v-model="upstreamDraft.name"
-                            type="text"
-                            class="w-full rounded-xl bg-gray-50 px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-900 dark:text-gray-100"
-                            placeholder="例如：官方 OpenAI / 千域 / 内网网关"
-                          />
-                        </label>
-
-                        <label class="flex items-end">
-                          <span class="flex w-full items-center gap-2 rounded-xl bg-gray-50 px-4 py-3 text-sm text-gray-700 dark:bg-gray-900 dark:text-gray-200">
-                            <input v-model="upstreamDraft.enabled" type="checkbox" class="h-4 w-4" />
-                            启用此渠道
-                          </span>
-                        </label>
-
-                        <label class="block md:col-span-2">
-                          <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">Base URL</div>
-                          <input
-                            v-model="upstreamDraft.baseUrl"
-                            type="text"
-                            class="w-full rounded-xl bg-gray-50 px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-900 dark:text-gray-100"
-                            placeholder="https://api.example.com/v1"
-                          />
-                        </label>
-
-                        <label class="block md:col-span-2">
-                          <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">API Key</div>
-                          <input
-                            v-model="upstreamDraft.apiKey"
-                            type="password"
-                            class="w-full rounded-xl bg-gray-50 px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-900 dark:text-gray-100"
-                            placeholder="sk-..."
-                          />
-                        </label>
-                      </div>
-
-                      <div class="mt-4 flex justify-end gap-2">
-                        <button
-                          type="button"
-                          class="rounded-full border border-gray-300 px-4 py-2 text-xs font-medium text-gray-700 hover:border-gray-400 dark:border-gray-700 dark:text-gray-200"
-                          @click="cancelAddUpstream"
-                        >
-                          取消
-                        </button>
-                        <button
-                          type="button"
-                          class="rounded-full bg-gray-950 px-4 py-2 text-xs font-medium text-white hover:bg-gray-800 dark:bg-white dark:text-gray-950"
-                          :disabled="isSavingUpstreams"
-                          @click="confirmAddUpstream"
-                        >
-                          {{ isSavingUpstreams ? '保存中...' : '确认新增' }}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div v-if="!upstreams.length" class="rounded-xl border border-dashed border-gray-300 px-4 py-6 text-center text-xs text-gray-500 dark:border-gray-700 dark:text-gray-400">
-                      还没有已保存的上游渠道
-                    </div>
-
-                    <div v-else class="space-y-3">
-                      <div
-                        v-for="item in upstreams"
-                        :key="item.id"
-                        class="rounded-2xl border border-gray-200 bg-white p-3 shadow-sm dark:border-gray-800 dark:bg-gray-950"
-                      >
-                        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                          <div class="min-w-0">
-                            <div class="flex flex-wrap items-center gap-2">
-                              <span
-                                class="h-2 w-2 rounded-full"
-                                :class="item.enabled !== false ? 'bg-emerald-500' : 'bg-gray-400'"
-                              ></span>
-                              <span class="font-medium text-gray-950 dark:text-gray-100">{{ item.name }}</span>
-                              <span
-                                v-if="defaultUpstreamId === item.id"
-                                class="rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:bg-blue-950/40 dark:text-blue-200"
-                              >
-                                默认
-                              </span>
-                              <span class="text-xs text-gray-400 dark:text-gray-500">
-                                {{ item.enabled !== false ? '已启用' : '已禁用' }}
-                              </span>
-                            </div>
-                            <div class="mt-1 truncate text-xs text-gray-500 dark:text-gray-400">{{ item.baseUrl }}</div>
-                          </div>
-
-                          <div class="flex shrink-0 items-center gap-2">
-                            <button
-                              type="button"
-                              class="rounded-full border border-gray-200 px-3 py-1.5 text-xs font-medium text-gray-600 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 dark:border-gray-800 dark:text-gray-300 dark:hover:border-blue-900 dark:hover:bg-blue-950/30"
-                              :disabled="isSavingUpstreams || defaultUpstreamId === item.id"
-                              @click="setDefaultUpstream(item.id)"
-                            >
-                              设为默认
-                            </button>
-                            <button
-                              type="button"
-                              class="rounded-full border border-gray-200 px-3 py-1.5 text-xs font-medium text-gray-600 hover:border-gray-300 dark:border-gray-800 dark:text-gray-300"
-                              @click="beginEditUpstream(item.id)"
-                            >
-                              {{ editingUpstreamId === item.id ? '收起' : '编辑' }}
-                            </button>
-                            <button
-                              type="button"
-                              class="rounded-full border border-transparent px-3 py-1.5 text-xs font-medium text-red-500 hover:border-red-100 hover:bg-red-50 dark:hover:border-red-950 dark:hover:bg-red-950/30"
-                              :disabled="isSavingUpstreams"
-                              @click="removeUpstream(item.id)"
-                            >
-                              删除
-                            </button>
-                          </div>
-                        </div>
-
-                        <div v-if="editingUpstreamId === item.id" class="mt-4 border-t border-gray-100 pt-4 dark:border-gray-800">
-                          <div class="grid gap-3 md:grid-cols-2">
-                            <label class="block">
-                              <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">渠道名称</div>
-                              <input
-                                v-model="item.name"
-                                type="text"
-                                class="w-full rounded-xl bg-gray-50 px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-900 dark:text-gray-100"
-                                placeholder="例如：官方 OpenAI / 千域 / 内网网关"
-                              />
-                            </label>
-
-                            <label class="flex items-end">
-                              <span class="flex w-full items-center gap-2 rounded-xl bg-gray-50 px-4 py-3 text-sm text-gray-700 dark:bg-gray-900 dark:text-gray-200">
-                                <input v-model="item.enabled" type="checkbox" class="h-4 w-4" />
-                                启用此渠道
-                              </span>
-                            </label>
-
-                            <label class="block md:col-span-2">
-                              <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">Base URL</div>
-                              <input
-                                v-model="item.baseUrl"
-                                type="text"
-                                class="w-full rounded-xl bg-gray-50 px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-900 dark:text-gray-100"
-                                placeholder="https://api.example.com/v1"
-                              />
-                            </label>
-
-                            <label class="block md:col-span-2">
-                              <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">API Key</div>
-                              <input
-                                v-model="item.apiKey"
-                                type="password"
-                                class="w-full rounded-xl bg-gray-50 px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-900 dark:text-gray-100"
-                                placeholder="sk-..."
-                              />
-                            </label>
-                          </div>
-
-                          <div class="mt-4 flex justify-end">
-                            <button
-                              type="button"
-                              class="rounded-full bg-gray-950 px-4 py-2 text-xs font-medium text-white hover:bg-gray-800 dark:bg-white dark:text-gray-950"
-                              :disabled="isSavingUpstreams"
-                              @click="confirmEditUpstream(item)"
-                            >
-                              {{ isSavingUpstreams ? '保存中...' : '确认修改' }}
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div>
                   <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">{{ t('adminSettings.fields.webuiUrl') }}</div>
                   <input
                     v-model="form.WEBUI_URL"
@@ -1747,6 +1488,109 @@ watch(
                     <li>点击右下角保存，然后去注册弹窗点击“获取验证码”测试。</li>
                   </ol>
                 </section>
+              </div>
+            </section>
+          </div>
+
+          <div class="mt-6 flex justify-end pt-3">
+            <button
+              type="submit"
+              class="rounded-full bg-black px-4 py-2 text-sm font-medium text-white transition hover:bg-gray-900 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-white dark:text-black dark:hover:bg-gray-100"
+              :disabled="isSaving"
+            >
+              {{ isSaving ? t('common.saving') : t('common.save') }}
+            </button>
+          </div>
+        </form>
+
+        <form
+          v-else-if="selectedTab === 'integrations'"
+          class="flex h-full flex-col text-sm"
+          @submit.prevent="saveSettings"
+        >
+          <div class="min-h-0 flex-1 space-y-6 overflow-y-auto pr-1">
+            <section class="rounded-3xl border border-gray-200 bg-gray-50/80 p-5 dark:border-gray-800 dark:bg-gray-900/50">
+              <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div>
+                  <div class="text-base font-medium text-gray-900 dark:text-gray-100">MCP 能力声明 AI</div>
+                  <p class="mt-1 max-w-3xl text-xs leading-5 text-gray-500 dark:text-gray-400">
+                    测试连接发现 MCP 工具后，后端会把工具名、描述和 input schema 交给这里配置的模型，由模型生成 capability、异步任务声明和 acceptsTaskIds。
+                  </p>
+                </div>
+                <label class="inline-flex shrink-0 items-center gap-2 rounded-full bg-white px-3 py-2 text-xs font-medium text-gray-700 shadow-sm dark:bg-gray-950 dark:text-gray-200">
+                  <input v-model="form.MCP_METADATA_AI_ENABLED" type="checkbox" class="h-4 w-4" />
+                  启用
+                </label>
+              </div>
+
+              <div class="mt-5 grid gap-4 md:grid-cols-2">
+                <label class="block">
+                  <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">连接来源</div>
+                  <select
+                    v-model="form.MCP_METADATA_AI_MODE"
+                    class="w-full rounded-xl bg-white px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-950 dark:text-gray-100"
+                  >
+                    <option value="upstream">使用已有模型商</option>
+                    <option value="custom">自定义 OpenAI Compatible</option>
+                  </select>
+                </label>
+
+                <label v-if="form.MCP_METADATA_AI_MODE !== 'custom'" class="block">
+                  <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">模型商</div>
+                  <AppSelect v-model="form.MCP_METADATA_AI_UPSTREAM_ID" :options="mcpMetadataAiUpstreamOptions" />
+                </label>
+
+                <template v-else>
+                  <label class="block">
+                    <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">Base URL</div>
+                    <input
+                      v-model="form.MCP_METADATA_AI_BASE_URL"
+                      type="text"
+                      class="w-full rounded-xl bg-white px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-950 dark:text-gray-100"
+                      placeholder="https://api.example.com"
+                    />
+                  </label>
+                  <label class="block">
+                    <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">API Key</div>
+                    <input
+                      v-model="form.MCP_METADATA_AI_API_KEY"
+                      type="password"
+                      class="w-full rounded-xl bg-white px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-950 dark:text-gray-100"
+                      placeholder="sk-..."
+                    />
+                  </label>
+                </template>
+
+                <label class="block">
+                  <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">模型 ID</div>
+                  <AppSelect
+                    v-if="mcpMetadataAiModelOptions.length"
+                    v-model="form.MCP_METADATA_AI_MODEL"
+                    :options="mcpMetadataAiModelOptions"
+                  />
+                  <input
+                    v-else
+                    v-model="form.MCP_METADATA_AI_MODEL"
+                    type="text"
+                    class="w-full rounded-xl bg-white px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-950 dark:text-gray-100"
+                    placeholder="gpt-4o-mini"
+                  />
+                </label>
+
+                <div class="flex items-end">
+                  <button
+                    type="button"
+                    class="rounded-full border border-gray-300 px-4 py-2 text-xs font-medium text-gray-700 hover:border-blue-500 hover:text-blue-600 disabled:opacity-60 dark:border-gray-700 dark:text-gray-200"
+                    :disabled="isFetchingMcpMetadataAiModels"
+                    @click="fetchMcpMetadataAiModels"
+                  >
+                    {{ isFetchingMcpMetadataAiModels ? '拉取中...' : '拉取模型' }}
+                  </button>
+                </div>
+
+                <p v-if="mcpMetadataAiModelError" class="text-xs text-red-500 md:col-span-2">
+                  {{ mcpMetadataAiModelError }}
+                </p>
               </div>
             </section>
           </div>
@@ -2055,18 +1899,6 @@ watch(
             </button>
           </div>
         </form>
-
-        <ModelsView
-          v-else-if="selectedTab === 'models'"
-          class="h-full"
-          embedded
-        />
-
-        <McpView
-          v-else-if="selectedTab === 'mcp'"
-          class="h-full"
-          embedded
-        />
 
         <div v-else class="flex h-full flex-col justify-center rounded-2xl border border-dashed border-gray-300 bg-gray-50 p-8 text-center dark:border-gray-700 dark:bg-gray-900/40">
           <div class="text-lg font-medium text-gray-900 dark:text-gray-100">

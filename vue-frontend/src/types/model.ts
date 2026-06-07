@@ -64,6 +64,7 @@ export interface ModelAdminListItem {
   baseModelId: string | null
   provider: string
   upstreamId?: string | null
+  routeWeight?: number | null
   isActive: boolean
   updatedAt: number
   createdAt: number
@@ -75,6 +76,7 @@ export interface ModelAdminDetail {
   name: string
   provider: string
   upstreamId?: string | null
+  routeWeight?: number | null
   description: string | null
   profileImageUrl: string | null
   meta: Record<string, unknown>

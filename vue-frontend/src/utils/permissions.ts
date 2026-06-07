@@ -2,6 +2,10 @@ import type { SessionUser } from '@/types'
 
 export const PERMISSIONS = {
   ADMIN_ACCESS: 'admin:access',
+  MEMBERSHIP_READ: 'membership:read',
+  MEMBERSHIP_WRITE: 'membership:write',
+  MEMBERSHIP_ASSIGN: 'membership:assign',
+  MEMBERSHIP_AUDIT_READ: 'membership:audit:read',
 } as const
 
 export type PermissionKey = typeof PERMISSIONS[keyof typeof PERMISSIONS]

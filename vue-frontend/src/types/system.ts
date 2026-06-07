@@ -80,4 +80,10 @@ export interface AdminConfig {
   PYTHON_AI_GATEWAY_CONNECT_TIMEOUT_MS?: number | string | null
   PYTHON_AI_GATEWAY_READ_TIMEOUT_MS?: number | string | null
   PYTHON_AI_GATEWAY_MCP_AGENT_ENABLED?: boolean
+  MCP_METADATA_AI_ENABLED?: boolean
+  MCP_METADATA_AI_MODE?: 'upstream' | 'custom' | string
+  MCP_METADATA_AI_UPSTREAM_ID?: string
+  MCP_METADATA_AI_MODEL?: string
+  MCP_METADATA_AI_BASE_URL?: string
+  MCP_METADATA_AI_API_KEY?: string
 }

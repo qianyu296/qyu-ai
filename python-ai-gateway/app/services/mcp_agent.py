@@ -4,7 +4,8 @@ import base64
 from collections.abc import AsyncIterator
 import asyncio
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 import json
 import logging
 import os
@@ -13,6 +14,7 @@ import re
 import time
 from typing import Any
 import uuid
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
@@ -53,6 +55,45 @@ EDIT_IMAGE_LIST_INPUT_KEYS = (
 )
 EDIT_IMAGE_INLINE_OBJECT_KEYS = ("images", "input_images", "image", "input_image")
 EDIT_IMAGE_PREFERRED_URL_KEYS = ("image_urls", "input_image_urls", "image_url", "input_image_url")
+SOURCE_IMAGE_URL_KEYS = (
+    "image_url",
+    "input_image_url",
+    "source_image_url",
+    "sourceImageUrl",
+    "reference_image_url",
+    "referenceImageUrl",
+    "first_frame_url",
+    "firstFrameUrl",
+    "cover_image_url",
+    "coverImageUrl",
+    "asset_url",
+    "assetUrl",
+    "url",
+)
+MCP_INTERNAL_CAPABILITY_PREFIX = "internal."
+MCP_IMAGE_GENERATION_SUBMIT = "image.generation.submit"
+MCP_IMAGE_GENERATION_QUERY = "image.generation.query"
+MCP_IMAGE_EDIT_SUBMIT = "image.edit.submit"
+MCP_GENERATION_MEDIA_TYPES = {"image", "audio", "video"}
+MCP_GENERATION_SUBMIT_SUFFIXES = (".generation.submit", ".edit.submit")
+JSON_SCHEMA_TYPE_ALIASES = {
+    "bool": "boolean",
+    "boolean": "boolean",
+    "str": "string",
+    "string": "string",
+    "int": "integer",
+    "integer": "integer",
+    "float": "number",
+    "double": "number",
+    "number": "number",
+    "dict": "object",
+    "map": "object",
+    "object": "object",
+    "list": "array",
+    "array": "array",
+    "none": "null",
+    "null": "null",
+}
 
 DEFAULT_MCP_AGENT_PROMPT = (
     "你是一个能调用 MCP 工具的 AI 助手。需要外部能力时优先调用可用工具；"
@@ -62,6 +103,8 @@ DEFAULT_MCP_AGENT_PROMPT = (
     "由你自行判断并基于该清单直接回答，不要为了查询这份清单而调用工具。"
     "当用户请求生成/编辑图片、访问外部资源、执行文件/终端/网络/计算等操作时，"
     "必须调用匹配的 MCP 工具，不要只给出提示词或操作步骤。"
+    "当用户请求联网搜索、查询新闻、时事或任何依赖当前日期的信息时，如果用户使用“今天、昨天、明天、最近、当前”等相对时间，"
+    "必须先根据系统消息中的当前日期与时区转换为明确的公历日期，再把明确日期用于工具参数或搜索关键词。"
     "当用户发送问候语（如你好、嗨、早上好等）或纯聊天内容时，直接正常回复即可，不要调用任何 MCP 工具，也不要提及工具列表或 MCP 相关信息。"
     "图片处理规则：\n"
     "情况一：用户明确要求生成新图片时→调用 generate_image 生成新图片。\n"
@@ -72,14 +115,63 @@ DEFAULT_MCP_AGENT_PROMPT = (
     "图片数据来源：如果请求附件里包含已内联图片数据，网关会自动附加到工具参数，直接调用即可；"
     "如果用户提供了图片 URL 或附件里只有 URL，也可以把 URL 放入 edit_image 的 image_url/url/image_urls 参数，"
     "Python 网关会在后端自动下载并转换为 base64，无需手动转码。"
+    "图生视频或首帧生成视频工具如果需要 image_url/input_image_url/first_frame_url 等图片 URL 参数，"
+    "即使你看不到真实附件 URL，也应调用匹配工具；Python 网关会在调用前自动用本次上传图片的 URL 补齐。"
     "一旦已经选择 edit_image，就不要因为 edit_image 报错而改用 generate_image 重新生成，应该基于错误说明缺少图片或等待用户补充。"
     "如果轮询后仍未完成，就把任务 id 和当前状态返回给用户。注意要保持回答的简洁性。"
     "工具结果返回后，基于结果继续回答用户。回答使用中文，保持简洁和准确。"
 )
 
 
+def _runtime_context_prompt(settings: Settings) -> str:
+    timezone_name = (getattr(settings, "timezone", "") or "Asia/Shanghai").strip() or "Asia/Shanghai"
+    try:
+        timezone = ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError:
+        timezone_name = "Asia/Shanghai"
+        timezone = ZoneInfo(timezone_name)
+    now = datetime.now(timezone)
+    return (
+        "运行时上下文：\n"
+        f"- 当前日期：{now:%Y-%m-%d}\n"
+        f"- 当前时间：{now:%H:%M:%S}\n"
+        f"- 当前时区：{timezone_name}\n"
+        "- 处理“今天、昨天、明天、最近、当前”等相对时间时，必须以以上日期和时区为准，先换算为明确日期再回答或调用工具。\n"
+        "- 联网搜索、新闻、日程、价格、政策、版本等时效性问题，调用工具时必须优先使用明确日期，避免沿用历史聊天或搜索结果中的旧日期。"
+    )
+
+
+def _normalize_schema_node(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_normalize_schema_node(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+
+    normalized = {str(key): _normalize_schema_node(item) for key, item in value.items() if key is not None}
+    schema_type = normalized.get("type")
+    if isinstance(schema_type, str):
+        type_value = schema_type.strip().lower()
+        normalized["type"] = JSON_SCHEMA_TYPE_ALIASES.get(type_value, schema_type)
+    elif isinstance(schema_type, list):
+        normalized["type"] = [
+            JSON_SCHEMA_TYPE_ALIASES.get(str(item).strip().lower(), item)
+            for item in schema_type
+        ]
+
+    if normalized.get("type") == "object":
+        properties = normalized.get("properties")
+        if not isinstance(properties, dict):
+            normalized["properties"] = {}
+    if normalized.get("type") == "array" and "items" not in normalized:
+        normalized["items"] = {}
+    return normalized
+
+
 def _normalize_schema(schema: dict[str, Any] | None) -> dict[str, Any]:
     if not schema:
+        return {"type": "object", "properties": {}}
+    schema = _normalize_schema_node(schema)
+    if not isinstance(schema, dict):
         return {"type": "object", "properties": {}}
     if schema.get("type") != "object":
         return {
@@ -173,6 +265,7 @@ def _summarize_tool_result_text(text: str) -> dict[str, Any]:
         return summary
     statuses: set[str] = set()
     task_ids: list[str] = []
+    fallback_request_ids: list[str] = []
     url_count = 0
 
     def visit(value: Any) -> None:
@@ -211,6 +304,12 @@ class ToolResultState:
     statuses: list[str]
     urls: list[str]
     errors: list[str]
+    capability: str = ""
+    query_capability: str = ""
+    task_capability: str = ""
+    declared_capability: bool = False
+    async_task: bool = False
+    media_type: str = ""
 
 
 @dataclass
@@ -220,6 +319,14 @@ class ImageEditContinuation:
     tool_names: list[str]
 
 
+@dataclass
+class AutoAsyncTaskQueryResult:
+    tool: McpAgentTool
+    arguments: dict[str, Any]
+    result: str
+    call_id: str
+
+
 def _tool_result_state(tool_name: str, text: str) -> ToolResultState | None:
     try:
         payload = json.loads(text)
@@ -227,10 +334,13 @@ def _tool_result_state(tool_name: str, text: str) -> ToolResultState | None:
         return None
 
     task_ids: list[str] = []
+    fallback_request_ids: list[str] = []
     statuses: list[str] = []
     urls: list[str] = []
     errors: list[str] = []
-    task_id_keys = {"id", "task_id", "taskId", "job_id", "jobId", "request_id", "requestId"}
+    task_id_keys = {"id", "task_id", "taskId", "job_id", "jobId"}
+    fallback_request_id_keys = {"request_id", "requestId"}
+    status_keys = {"status", "task_status", "taskStatus", "state", "task_state", "taskState"}
 
     def append_unique(target: list[str], value: Any, limit: int = 12) -> None:
         if value is None or len(target) >= limit:
@@ -241,7 +351,7 @@ def _tool_result_state(tool_name: str, text: str) -> ToolResultState | None:
 
     def visit(value: Any, key_hint: str | None = None) -> None:
         if isinstance(value, dict):
-            status = value.get("status")
+            status = next((value.get(key) for key in status_keys if isinstance(value.get(key), str)), None)
             normalized_status = status.strip().lower() if isinstance(status, str) else ""
             task_failed = normalized_status in ASYNC_TASK_FAILED_STATUSES
             for error_key in ("error", "error_message", "errorMessage"):
@@ -255,7 +365,9 @@ def _tool_result_state(tool_name: str, text: str) -> ToolResultState | None:
             for key, item in value.items():
                 if key in task_id_keys and isinstance(item, (str, int)):
                     append_unique(task_ids, item)
-                elif key == "status" and isinstance(item, str):
+                elif key in fallback_request_id_keys and isinstance(item, (str, int)):
+                    append_unique(fallback_request_ids, item)
+                elif key in status_keys and isinstance(item, str):
                     append_unique(statuses, item)
                 visit(item, key)
             return
@@ -271,6 +383,8 @@ def _tool_result_state(tool_name: str, text: str) -> ToolResultState | None:
             append_unique(urls, value)
 
     visit(payload)
+    if not task_ids:
+        task_ids.extend(fallback_request_ids)
     if not task_ids and not statuses and not urls and not errors:
         return None
     return ToolResultState(tool_name=tool_name, task_ids=task_ids, statuses=statuses, urls=urls, errors=errors)
@@ -284,6 +398,18 @@ ASYNC_TASK_COMPLETED_STATUSES = {
     "success",
     "succeeded",
     "generated",
+}
+
+ASYNC_TASK_PENDING_STATUSES = {
+    "pending",
+    "running",
+    "processing",
+    "queued",
+    "submitted",
+    "created",
+    "in_progress",
+    "in-progress",
+    "waiting",
 }
 
 ASYNC_TASK_FAILED_STATUSES = {
@@ -335,6 +461,11 @@ def _public_image_argument_value(value: Any) -> Any:
     if isinstance(value, str) and (value.startswith("data:image/") or len(value) > 256):
         return {"type": "inline_image"}
     return value
+
+
+def _is_provider_reachable_image_url(value: str) -> bool:
+    url = (value or "").strip()
+    return url.startswith(("http://", "https://"))
 
 
 def _is_url_to_base64_tool(tool_name: str) -> bool:
@@ -462,8 +593,23 @@ def _has_image_reference(value: Any) -> bool:
     return text.startswith("http://") or text.startswith("https://") or text.startswith("data:image/")
 
 
-def _looks_like_edit_image_tool(tool: Any, tool_name: str) -> bool:
-    text = " ".join(
+def _has_media_reference(value: Any, media_type: str) -> bool:
+    if media_type == "image":
+        return _has_image_reference(value)
+    if isinstance(value, dict):
+        return any(_has_media_reference(item, media_type) for item in value.values())
+    if isinstance(value, list):
+        return any(_has_media_reference(item, media_type) for item in value)
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if media_type in {"audio", "video"} and text.startswith(f"data:{media_type}/"):
+        return True
+    return text.startswith("http://") or text.startswith("https://")
+
+
+def _tool_identity_text(tool: Any, tool_name: str) -> str:
+    return " ".join(
         str(value or "")
         for value in (
             tool_name,
@@ -472,10 +618,73 @@ def _looks_like_edit_image_tool(tool: Any, tool_name: str) -> bool:
             getattr(tool, "description", ""),
         )
     ).lower()
-    return "edit" in text or "编辑" in text or "图生图" in text
+
+
+def _tool_schema_property_names(tool: Any) -> set[str]:
+    schema = getattr(tool, "input_schema", None)
+    if not isinstance(schema, dict):
+        return set()
+    properties = schema.get("properties")
+    if not isinstance(properties, dict):
+        return set()
+    return {str(key).lower() for key in properties.keys()}
+
+
+def _looks_like_image_task_status_tool(tool: Any, tool_name: str) -> bool:
+    capability = _capability_from_metadata(tool)
+    if capability == MCP_IMAGE_GENERATION_QUERY:
+        return True
+    if capability:
+        return False
+    compact = re.sub(r"[^a-z0-9]+", "", _tool_identity_text(tool, tool_name))
+    return any(
+        keyword in compact
+        for keyword in (
+            "getimagetask",
+            "getimagetasks",
+            "queryimagetask",
+            "queryimagetasks",
+            "pollimagetask",
+            "pollimagetasks",
+        )
+    )
+
+
+def _looks_like_edit_image_tool(tool: Any, tool_name: str) -> bool:
+    capability = _capability_from_metadata(tool)
+    if capability == MCP_IMAGE_EDIT_SUBMIT:
+        return True
+    if capability:
+        return False
+    identity = _tool_identity_text(tool, tool_name)
+    compact = re.sub(r"[^a-z0-9]+", "", identity)
+    if _looks_like_image_task_status_tool(tool, tool_name) or "generateimage" in compact:
+        return False
+    if any(keyword in compact for keyword in ("editimage", "imageedit", "img2img", "imagetoimage")):
+        return True
+    schema_keys = _tool_schema_property_names(tool)
+    edit_input_keys = {key.lower() for key in (*EDIT_IMAGE_SINGLE_INPUT_KEYS, *EDIT_IMAGE_LIST_INPUT_KEYS)}
+    return bool(schema_keys & edit_input_keys) and "edit" in identity
 
 
 def _is_image_generation_tool(tool: Any, tool_name: str) -> bool:
+    capability = _capability_from_metadata(tool)
+    if capability in {
+        MCP_IMAGE_GENERATION_SUBMIT,
+        MCP_IMAGE_GENERATION_QUERY,
+        MCP_IMAGE_EDIT_SUBMIT,
+    }:
+        return True
+    if capability:
+        return False
+    if _is_url_to_base64_tool(tool_name):
+        return False
+    if (
+        _looks_like_generate_image_tool(tool, tool_name)
+        or _looks_like_edit_image_tool(tool, tool_name)
+        or _looks_like_image_task_status_tool(tool, tool_name)
+    ):
+        return True
     text = " ".join(
         str(value or "")
         for value in (
@@ -489,20 +698,354 @@ def _is_image_generation_tool(tool: Any, tool_name: str) -> bool:
         return True
     if any(keyword in text for keyword in ("base64", "convert", "转换", "下载", "url_to", "download")):
         return False
-    return any(keyword in text for keyword in ("image", "图片", "图像")) and "edit" in text or "generate" in text
+    return any(keyword in text for keyword in ("image", "图片", "图像")) and ("edit" in text or "generate" in text or "生成" in text)
+
+
+def _media_type_from_metadata(tool: Any) -> str:
+    metadata = getattr(tool, "metadata", None)
+    task = getattr(tool, "task", None)
+    candidates: list[Any] = []
+    if isinstance(metadata, dict):
+        candidates.extend(
+            metadata.get(key)
+            for key in ("mediaType", "media_type", "outputType", "output_type", "type", "kind")
+        )
+        raw_task = metadata.get("task")
+        if isinstance(raw_task, dict):
+            candidates.extend(
+                raw_task.get(key)
+                for key in ("mediaType", "media_type", "outputType", "output_type", "type", "kind")
+            )
+    if isinstance(task, dict):
+        candidates.extend(
+            task.get(key)
+            for key in ("mediaType", "media_type", "outputType", "output_type", "type", "kind")
+        )
+    for value in candidates:
+        if not isinstance(value, str):
+            continue
+        normalized = value.strip().lower()
+        for media_type in MCP_GENERATION_MEDIA_TYPES:
+            if normalized == media_type or normalized.startswith(f"{media_type}/") or media_type in normalized:
+                return media_type
+    return ""
+
+
+def _tool_generation_media_type(tool: Any, tool_name: str) -> str:
+    metadata_media_type = _media_type_from_metadata(tool)
+    capability = _capability_from_metadata(tool)
+    identity = _tool_identity_text(tool, tool_name)
+    compact = re.sub(r"[^a-z0-9]+", "", " ".join((capability, identity)))
+
+    if any(keyword in compact for keyword in ("imagetovideo", "img2video", "image2video", "picturetovideo", "phototovedio", "phototovideo")):
+        return "video"
+    if any(keyword in identity for keyword in ("图生视频", "图片转视频", "图片生成视频")):
+        return "video"
+
+    if _is_image_generation_tool(tool, tool_name):
+        return "image"
+
+    if metadata_media_type:
+        if any(keyword in compact for keyword in ("generate", "generation", "edit", "task", "query", "poll")) or "生成" in identity:
+            return metadata_media_type
+
+    for media_type in ("audio", "video"):
+        if capability.startswith(f"{media_type}.") or f".{media_type}." in capability:
+            if any(keyword in capability for keyword in ("generation", "generate", "edit", "task", "query")):
+                return media_type
+
+    if any(keyword in compact for keyword in ("generateaudio", "audiogenerate", "texttoaudio", "txt2audio", "texttospeech", "speechtotext", "tts", "generatevoice", "voicegenerate", "queryaudiotask", "getaudiotask", "pollaudiotask")):
+        return "audio"
+    if any(keyword in identity for keyword in ("音频", "语音", "声音", "配音")) and ("生成" in identity or any(keyword in compact for keyword in ("generate", "generation", "task", "query", "poll"))):
+        return "audio"
+
+    if any(keyword in compact for keyword in ("generatevideo", "videogenerate", "texttovideo", "txt2video", "imagetovideo", "img2video", "queryvideotask", "getvideotask", "pollvideotask")):
+        return "video"
+    if "视频" in identity and ("生成" in identity or any(keyword in compact for keyword in ("generate", "generation", "task", "query", "poll"))):
+        return "video"
+
+    return ""
+
+
+def _default_generation_query_capability(capability: str) -> str:
+    normalized = _normalize_capability(capability)
+    if normalized in {MCP_IMAGE_GENERATION_SUBMIT, MCP_IMAGE_EDIT_SUBMIT}:
+        return MCP_IMAGE_GENERATION_QUERY
+    for suffix in MCP_GENERATION_SUBMIT_SUFFIXES:
+        if normalized.endswith(suffix):
+            return normalized[: -len(suffix)] + ".generation.query"
+    return ""
 
 
 def _looks_like_generate_image_tool(tool: Any, tool_name: str) -> bool:
-    text = " ".join(
-        str(value or "")
-        for value in (
-            tool_name,
-            getattr(tool, "name", ""),
-            getattr(tool, "mcp_name", ""),
-            getattr(tool, "description", ""),
+    capability = _capability_from_metadata(tool)
+    if capability == MCP_IMAGE_GENERATION_SUBMIT:
+        return True
+    if capability:
+        return False
+    identity = _tool_identity_text(tool, tool_name)
+    compact = re.sub(r"[^a-z0-9]+", "", identity)
+    if _looks_like_image_task_status_tool(tool, tool_name) or "editimage" in compact:
+        return False
+    return any(keyword in compact for keyword in ("generateimage", "texttoimage", "txt2img"))
+
+
+def _normalize_capability(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return value.strip()
+
+
+def _normalize_string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    results: list[str] = []
+    for item in value:
+        if isinstance(item, str):
+            text = item.strip()
+            if text and text not in results:
+                results.append(text)
+    return results
+
+
+def _normalize_metadata_map(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    return {str(key): item for key, item in value.items() if key is not None}
+
+
+def _normalize_tool_metadata_entry(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    name = str(raw.get("name") or "").strip()
+    if not name:
+        return None
+    metadata = {
+        "name": name,
+        "capability": _normalize_capability(raw.get("capability")),
+        "requires": _normalize_string_list(raw.get("requires")),
+        "task": _normalize_metadata_map(raw.get("task")),
+        "acceptsTaskIds": bool(raw.get("acceptsTaskIds") or raw.get("accepts_task_ids")),
+        "autoInvoke": raw.get("autoInvoke") if raw.get("autoInvoke") is not None else raw.get("auto_invoke"),
+    }
+    metadata["metadata"] = _normalize_metadata_map(raw.get("metadata"))
+    for key in ("mediaType", "media_type", "outputType", "output_type", "type", "kind"):
+        if raw.get(key) is not None and metadata["metadata"].get(key) is None:
+            metadata["metadata"][key] = raw.get(key)
+    if not metadata["metadata"]:
+        metadata.pop("metadata", None)
+    return metadata
+
+
+def _tool_metadata_index(server_config: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    entries = server_config.get("tools") or server_config.get("toolMetadata") or server_config.get("tool_metadata")
+    if not isinstance(entries, list):
+        return {}
+    index: dict[str, dict[str, Any]] = {}
+    for raw in entries:
+        metadata = _normalize_tool_metadata_entry(raw)
+        if metadata is None:
+            continue
+        index[metadata["name"]] = metadata
+    return index
+
+
+def _fallback_tool_capability(tool: Any, tool_name: str) -> str:
+    if _is_url_to_base64_tool(tool_name):
+        return MCP_INTERNAL_CAPABILITY_PREFIX + "url_to_base64"
+    if _looks_like_generate_image_tool(tool, tool_name):
+        return MCP_IMAGE_GENERATION_SUBMIT
+    if _looks_like_image_task_status_tool(tool, tool_name):
+        return MCP_IMAGE_GENERATION_QUERY
+    if _looks_like_edit_image_tool(tool, tool_name):
+        return MCP_IMAGE_EDIT_SUBMIT
+    media_type = _tool_generation_media_type(tool, tool_name)
+    if media_type in {"audio", "video"}:
+        identity = _tool_identity_text(tool, tool_name)
+        compact = re.sub(r"[^a-z0-9]+", "", identity)
+        schema_keys = _tool_schema_property_names(tool)
+        accepts_task_id = bool(schema_keys & {"task_id", "taskid", "task_ids", "taskids", "id", "ids", "job_id", "jobid"})
+        if (
+            accepts_task_id
+            or any(keyword in compact for keyword in ("querytask", "querytasks", "gettask", "gettasks", "polltask", "polltasks"))
+            or any(keyword in compact for keyword in ("queryvideotask", "getvideotask", "pollvideotask", "queryaudiotask", "getaudiotask", "pollaudiotask"))
+        ):
+            return f"{media_type}.generation.query"
+        if any(keyword in compact for keyword in ("submit", "generate", "generation", "textto", "txt2", "imagetovideo", "img2video")):
+            return f"{media_type}.generation.submit"
+    return ""
+
+
+def _capability_from_metadata(tool: Any) -> str:
+    capability = _normalize_capability(getattr(tool, "capability", ""))
+    if capability:
+        return capability
+    metadata = getattr(tool, "metadata", None)
+    if isinstance(metadata, dict):
+        capability = _normalize_capability(metadata.get("capability"))
+        if capability:
+            return capability
+    return ""
+
+
+def _tool_accepts_task_ids(tool: Any) -> bool:
+    if bool(getattr(tool, "accepts_task_ids", False)):
+        return True
+    metadata = getattr(tool, "metadata", None)
+    if isinstance(metadata, dict):
+        return bool(metadata.get("acceptsTaskIds") or metadata.get("accepts_task_ids"))
+    return False
+
+
+def _tool_auto_invoke(tool: Any) -> bool:
+    auto_invoke = getattr(tool, "auto_invoke", None)
+    if auto_invoke is not None:
+        return bool(auto_invoke)
+    metadata = getattr(tool, "metadata", None)
+    if isinstance(metadata, dict) and metadata.get("autoInvoke") is not None:
+        return bool(metadata.get("autoInvoke"))
+    return True
+
+
+def _tool_requires(tool: Any) -> list[str]:
+    requires = getattr(tool, "requires", None)
+    if isinstance(requires, list):
+        return [str(item) for item in requires if isinstance(item, str) and item.strip()]
+    metadata = getattr(tool, "metadata", None)
+    if isinstance(metadata, dict):
+        raw = metadata.get("requires")
+        return _normalize_string_list(raw)
+    return []
+
+
+def _tool_has_declared_capability(tool: Any, metadata: dict[str, Any] | None = None) -> bool:
+    metadata_map = metadata if isinstance(metadata, dict) else {}
+    if _normalize_capability(getattr(tool, "capability", "")):
+        return True
+    return bool(_normalize_capability(metadata_map.get("capability")))
+
+
+def _tool_is_edit_image_tool(tool: Any, tool_name: str) -> bool:
+    capability = _capability_from_metadata(tool)
+    if capability == MCP_IMAGE_EDIT_SUBMIT:
+        return True
+    if capability:
+        return False
+    return _looks_like_edit_image_tool(tool, tool_name)
+
+
+def _tool_is_generation_tool(tool: Any, tool_name: str) -> bool:
+    capability = _capability_from_metadata(tool)
+    if capability in {MCP_IMAGE_GENERATION_SUBMIT, MCP_IMAGE_GENERATION_QUERY, MCP_IMAGE_EDIT_SUBMIT}:
+        return True
+    if capability:
+        return bool(_tool_generation_media_type(tool, tool_name))
+    return bool(_tool_generation_media_type(tool, tool_name))
+
+
+def _tool_is_query_tool(tool: Any, capability: str) -> bool:
+    tool_capability = _capability_from_metadata(tool)
+    if not tool_capability:
+        return False
+    return tool_capability == capability
+
+
+@dataclass
+class ResolvedToolCapability:
+    capability: str = ""
+    query_capability: str = ""
+    task_capability: str = ""
+    requires: list[str] = field(default_factory=list)
+    task: dict[str, Any] = field(default_factory=dict)
+    accepts_task_ids: bool = False
+    auto_invoke: bool = True
+    declared_capability: bool = False
+    metadata: dict[str, Any] = field(default_factory=dict)
+    is_internal: bool = False
+
+
+class ToolCapabilityResolver:
+    def resolve(self, tool: Any, tool_name: str, metadata: dict[str, Any] | None = None) -> ResolvedToolCapability:
+        metadata_map = dict(metadata or {})
+        declared_capability = _tool_has_declared_capability(tool, metadata_map)
+        capability = _normalize_capability(getattr(tool, "capability", "")) or _normalize_capability(metadata_map.get("capability")) or _fallback_tool_capability(tool, tool_name)
+        requires = list(getattr(tool, "requires", []) or _tool_requires(tool) or _normalize_string_list(metadata_map.get("requires")))
+        task = dict(getattr(tool, "task", {}) or _normalize_metadata_map(metadata_map.get("task")))
+        accepts_task_ids = bool(getattr(tool, "accepts_task_ids", False) or _tool_accepts_task_ids(tool) or metadata_map.get("acceptsTaskIds") or metadata_map.get("accepts_task_ids"))
+        auto_invoke_value = getattr(tool, "auto_invoke", None)
+        if auto_invoke_value is None:
+            auto_invoke_value = metadata_map.get("autoInvoke")
+        if auto_invoke_value is None:
+            auto_invoke_value = metadata_map.get("auto_invoke")
+        if auto_invoke_value is None:
+            auto_invoke_value = _tool_auto_invoke(tool)
+        auto_invoke = bool(auto_invoke_value)
+        task_capability = _normalize_capability(task.get("capability") or metadata_map.get("taskCapability") or metadata_map.get("task_capability"))
+        explicit_query_capability = _normalize_capability(
+            task.get("resultCapability")
+            or task.get("result_capability")
+            or metadata_map.get("resultCapability")
+            or metadata_map.get("result_capability")
         )
-    ).lower()
-    return any(keyword in text for keyword in ("generate_image", "文生图", "生成图")) and "edit" not in text
+        query_capability = _normalize_capability(
+            explicit_query_capability
+            or task_capability
+            or capability
+        )
+        if not explicit_query_capability:
+            query_capability = _default_generation_query_capability(capability) or query_capability
+        return ResolvedToolCapability(
+            capability=capability,
+            query_capability=query_capability,
+            task_capability=task_capability or capability,
+            requires=requires,
+            task=task,
+            accepts_task_ids=accepts_task_ids,
+            auto_invoke=auto_invoke,
+            declared_capability=declared_capability,
+            metadata=metadata_map,
+            is_internal=capability.startswith(MCP_INTERNAL_CAPABILITY_PREFIX) or _is_url_to_base64_tool(tool_name),
+        )
+
+    def capability_matches(self, tool: Any, capability: str) -> bool:
+        tool_capability = _normalize_capability(getattr(tool, "capability", ""))
+        if not tool_capability and isinstance(getattr(tool, "metadata", None), dict):
+            tool_capability = _normalize_capability(getattr(tool, "metadata").get("capability"))
+        return tool_capability == capability
+
+
+class McpToolRegistry:
+    def __init__(self, resolver: ToolCapabilityResolver | None = None) -> None:
+        self.resolver = resolver or ToolCapabilityResolver()
+        self.tools: list[McpAgentTool] = []
+
+    def register(self, tool: McpAgentTool) -> None:
+        self.tools.append(tool)
+
+    def all(self) -> list[McpAgentTool]:
+        return list(self.tools)
+
+    def visible_tools(
+        self,
+        *,
+        capability: str | None = None,
+        allow_internal: bool = False,
+        auto_only: bool = False,
+    ) -> list[McpAgentTool]:
+        tools = self.tools
+        if capability:
+            tools = [tool for tool in tools if self.resolver.capability_matches(tool, capability)]
+        if auto_only:
+            tools = [tool for tool in tools if tool.auto_invoke]
+        if not allow_internal:
+            tools = [tool for tool in tools if not tool.is_internal]
+        return tools
+
+    def by_name(self, tool_name: str) -> McpAgentTool | None:
+        for tool in self.tools:
+            if tool.name == tool_name:
+                return tool
+        return None
 
 
 @dataclass
@@ -512,6 +1055,16 @@ class McpAgentTool:
     description: str
     input_schema: dict[str, Any]
     session: ClientSession
+    capability: str = ""
+    query_capability: str = ""
+    task_capability: str = ""
+    requires: list[str] = field(default_factory=list)
+    task: dict[str, Any] = field(default_factory=dict)
+    accepts_task_ids: bool = False
+    auto_invoke: bool = True
+    declared_capability: bool = False
+    metadata: dict[str, Any] = field(default_factory=dict)
+    is_internal: bool = False
 
     def to_openai_tool(self) -> dict[str, Any]:
         return {
@@ -567,6 +1120,8 @@ class McpConnectionManager:
             self.config_label = "request.mcp_config"
             self.config_dir = GATEWAY_ROOT
         self.exit_stack = AsyncExitStack()
+        self.resolver = ToolCapabilityResolver()
+        self.registry = McpToolRegistry(self.resolver)
         self.tools: list[McpAgentTool] = []
 
     async def __aenter__(self) -> McpConnectionManager:
@@ -612,17 +1167,30 @@ class McpConnectionManager:
         session = await self.exit_stack.enter_async_context(ClientSession(read_stream, write_stream))
         await session.initialize()
         tools_result = await session.list_tools()
+        tool_metadata = _tool_metadata_index(server_config)
         for tool in tools_result.tools:
             tool_name = f"{server_name}_{tool.name}"
-            self.tools.append(
-                McpAgentTool(
-                    name=tool_name,
-                    mcp_name=tool.name,
-                    description=f"[{server_name}] {tool.description or tool.name}",
-                    input_schema=_normalize_schema(getattr(tool, "inputSchema", None)),
-                    session=session,
-                )
+            metadata = dict(tool_metadata.get(tool.name) or {})
+            resolved = self.resolver.resolve(tool, tool_name, metadata)
+            agent_tool = McpAgentTool(
+                name=tool_name,
+                mcp_name=tool.name,
+                description=f"[{server_name}] {tool.description or tool.name}",
+                input_schema=_normalize_schema(getattr(tool, "inputSchema", None)),
+                session=session,
+                capability=resolved.capability,
+                query_capability=resolved.query_capability,
+                task_capability=resolved.task_capability,
+                requires=resolved.requires,
+                task=resolved.task,
+                accepts_task_ids=resolved.accepts_task_ids,
+                auto_invoke=resolved.auto_invoke,
+                declared_capability=resolved.declared_capability,
+                metadata=resolved.metadata,
+                is_internal=resolved.is_internal,
             )
+            self.registry.register(agent_tool)
+            self.tools.append(agent_tool)
 
     async def _open_stdio(self, server_config: dict[str, Any]) -> tuple[Any, Any]:
         command = server_config.get("command")
@@ -678,7 +1246,7 @@ class LangChainMcpAgent:
 
         try:
             async with self._connection_manager(request) as manager:
-                messages = self._messages(request, manager.tools)
+                messages = self._messages(request, self._model_visible_tools(request, manager.tools))
                 tools = {tool.name: tool for tool in manager.tools}
                 logger.info(
                     "LangChain MCP Agent request start: model=%s upstream_model=%s tools=%s",
@@ -692,6 +1260,8 @@ class LangChainMcpAgent:
                 completion_instruction_sent = False
                 image_edit_continuation: ImageEditContinuation | None = None
                 edit_tool_attempted = False
+                bound_model = None
+                bound_model_key: tuple[str, ...] | None = None
                 round_index = 0
                 while round_index < self._tool_round_limit(tool_states):
                     if self._has_failed_async_task(tool_states):
@@ -705,14 +1275,26 @@ class LangChainMcpAgent:
                     initial_tools = self._initial_round_tools(request, manager.tools)
                     if edit_tool_attempted:
                         initial_tools = self._edit_only_tools(initial_tools)
-                    round_tools = self._round_tools(initial_tools, image_edit_continuation)
-                    model = self._bound_model(request, round_tools)
+                    round_tools = self._round_tools(request, initial_tools, image_edit_continuation, tool_states)
+                    round_model_key = tuple(tool.name for tool in round_tools)
+                    if bound_model is None or bound_model_key != round_model_key:
+                        bound_model = self._bound_model(request, round_tools)
+                        bound_model_key = round_model_key
+                    model = bound_model
                     response = await model.ainvoke(messages)
                     messages.append(response)
                     tool_calls = getattr(response, "tool_calls", None) or []
                     if not tool_calls:
                         if self._should_continue_async_task_poll(tool_states, round_index):
-                            messages.append(SystemMessage(content=self._async_task_poll_instruction(manager.tools)))
+                            auto_query = await self._auto_query_pending_async_task(request, manager.tools, tool_states)
+                            if auto_query is not None:
+                                messages.append(SystemMessage(content=self._auto_query_system_message(auto_query)))
+                                if self._has_failed_async_task(tool_states):
+                                    return self._plain_response(request, self._failed_async_task_message(tool_states) or IMAGE_TASK_FAILED_MESSAGE)
+                                if self._has_completed_async_task(tool_states):
+                                    return self._plain_response(request, self._completed_async_task_message(tool_states))
+                                continue
+                            messages.append(SystemMessage(content=self._async_task_poll_instruction(request, manager.tools, tool_states)))
                             continue
                         logger.info("LangChain MCP Agent model returned no tool calls: content_prefix=%s", self._message_text(response)[:200])
                         return self._chat_completion_response(request, response)
@@ -733,26 +1315,36 @@ class LangChainMcpAgent:
                             messages.append(SystemMessage(content=self._hidden_tool_reject_message(name)))
                             continue
                         tool = tools.get(name)
+                        if self._is_duplicate_pending_submit_call(tool, tool_states):
+                            result = self._pending_duplicate_submit_message(name, tool_states)
+                            messages.append(
+                                ToolMessage(
+                                    content=result,
+                                    tool_call_id=str(tool_call.get("id") or f"call_{uuid.uuid4().hex}"),
+                                    name=name,
+                                )
+                            )
+                            continue
                         logger.info("LangChain MCP Agent tool call: name=%s args=%s", name, _summarize_tool_arguments(tool_call.get("args", {}) or {}))
                         arguments = self._tool_arguments(request, tool, name, tool_call.get("args", {}) or {})
                         arguments = await self._prepare_edit_image_arguments(request, tools, tool, name, arguments, tool_states)
-                        if _looks_like_edit_image_tool(tool, name):
+                        if _tool_is_edit_image_tool(tool, name):
                             logger.info("MCP Agent edit_image [3/4] FINAL args to upstream: tool=%s summary=%s image=%s",
                                         name, _summarize_tool_arguments(arguments), _image_args_summary(arguments))
                             edit_tool_attempted = True
                         if tool is None:
                             result = f"工具 {name} 不存在"
-                        elif _looks_like_edit_image_tool(tool, name) and not self._has_edit_image_input(arguments):
+                        elif self._missing_required_image_input(tool, name, arguments):
                             result = self._missing_edit_image_input_result()
                         else:
                             result = await tool.ainvoke(arguments)
-                        if _looks_like_edit_image_tool(tool, name):
+                        if _tool_is_edit_image_tool(tool, name):
                             result_preview = str(result)[:300]
                             logger.info("MCP Agent edit_image [4/4] upstream result: tool=%s is_error=%s preview=%s",
                                         name, getattr(result, "isError", None), result_preview)
                         if image_edit_continuation is not None and name in image_edit_continuation.tool_names:
                             image_edit_continuation = None
-                        self._remember_tool_result_state(tool_states, name, result)
+                        self._remember_tool_result_state(tool_states, tool, name, result)
                         messages.append(
                             ToolMessage(
                                 content=str(result),
@@ -827,7 +1419,7 @@ class LangChainMcpAgent:
 
         try:
             async with self._connection_manager(request) as manager:
-                messages = self._messages(request, manager.tools)
+                messages = self._messages(request, self._model_visible_tools(request, manager.tools))
                 tools = {tool.name: tool for tool in manager.tools}
                 completion_id = f"chatcmpl-{uuid.uuid4().hex}"
                 created = int(time.time())
@@ -843,6 +1435,8 @@ class LangChainMcpAgent:
                 completion_instruction_sent = False
                 image_edit_continuation: ImageEditContinuation | None = None
                 edit_tool_attempted = False
+                bound_model = None
+                bound_model_key: tuple[str, ...] | None = None
                 round_index = 0
                 while round_index < self._tool_round_limit(tool_states):
                     if self._has_failed_async_task(tool_states):
@@ -860,8 +1454,12 @@ class LangChainMcpAgent:
                     initial_tools = self._initial_round_tools(request, manager.tools)
                     if edit_tool_attempted:
                         initial_tools = self._edit_only_tools(initial_tools)
-                    round_tools = self._round_tools(initial_tools, image_edit_continuation)
-                    model = self._bound_model(request, round_tools)
+                    round_tools = self._round_tools(request, initial_tools, image_edit_continuation, tool_states)
+                    round_model_key = tuple(tool.name for tool in round_tools)
+                    if bound_model is None or bound_model_key != round_model_key:
+                        bound_model = self._bound_model(request, round_tools)
+                        bound_model_key = round_model_key
+                    model = bound_model
                     response = None
                     buffered_content_events: list[str] = []
                     async for chunk in model.astream(messages):
@@ -879,7 +1477,29 @@ class LangChainMcpAgent:
                     tool_calls = getattr(response_message, "tool_calls", None) or []
                     if not tool_calls:
                         if self._should_continue_async_task_poll(tool_states, round_index):
-                            messages.append(SystemMessage(content=self._async_task_poll_instruction(manager.tools)))
+                            auto_query = await self._auto_query_pending_async_task(request, manager.tools, tool_states)
+                            if auto_query is not None:
+                                generation_media_type = _tool_generation_media_type(auto_query.tool, auto_query.tool.name) or self._dominant_generation_media_type(tool_states)
+                                if generation_media_type:
+                                    yield self._event_sse(self._mcp_generation_start_event(auto_query.tool.name, auto_query.arguments, generation_media_type))
+                                    image_poll_count += 1
+                                    yield self._event_sse(self._mcp_image_result_event(auto_query.tool.name, auto_query.result, image_poll_count, media_type=generation_media_type))
+                                else:
+                                    yield self._event_sse(self._mcp_tool_start_event(auto_query.tool.name, auto_query.arguments))
+                                    yield self._event_sse(self._mcp_tool_result_event(auto_query.tool.name, auto_query.result))
+                                messages.append(SystemMessage(content=self._auto_query_system_message(auto_query)))
+                                if self._has_failed_async_task(tool_states):
+                                    yield self._chunk_sse(completion_id, created, request.model, {"content": self._failed_async_task_message(tool_states) or IMAGE_TASK_FAILED_MESSAGE}, None)
+                                    yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
+                                    yield "data: [DONE]\n\n"
+                                    return
+                                if self._has_completed_async_task(tool_states):
+                                    yield self._chunk_sse(completion_id, created, request.model, {"content": self._completed_async_task_message(tool_states)}, None)
+                                    yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
+                                    yield "data: [DONE]\n\n"
+                                    return
+                                continue
+                            messages.append(SystemMessage(content=self._async_task_poll_instruction(request, manager.tools, tool_states)))
                             continue
                         for event in buffered_content_events:
                             yield event
@@ -906,38 +1526,48 @@ class LangChainMcpAgent:
                             messages.append(SystemMessage(content=self._hidden_tool_reject_message(name)))
                             continue
                         tool = tools.get(name)
+                        if self._is_duplicate_pending_submit_call(tool, tool_states):
+                            result = self._pending_duplicate_submit_message(name, tool_states)
+                            messages.append(
+                                ToolMessage(
+                                    content=result,
+                                    tool_call_id=str(tool_call.get("id") or f"call_{uuid.uuid4().hex}"),
+                                    name=name,
+                                )
+                            )
+                            continue
                         arguments = self._tool_arguments(request, tool, name, tool_call.get("args", {}) or {})
                         arguments = await self._prepare_edit_image_arguments(request, tools, tool, name, arguments, tool_states)
                         logger.info("LangChain MCP Agent stream tool call: name=%s args=%s", name, _summarize_tool_arguments(arguments))
-                        if _looks_like_edit_image_tool(tool, name):
+                        if _tool_is_edit_image_tool(tool, name):
                             logger.info("MCP Agent edit_image [3/4] FINAL args to upstream: tool=%s summary=%s image=%s",
                                         name, _summarize_tool_arguments(arguments), _image_args_summary(arguments))
                             edit_tool_attempted = True
-                        image_tool = _is_image_generation_tool(tool, name)
-                        polling_image_task = image_tool and self._has_pending_async_task(tool_states)
-                        if image_tool:
-                            yield self._event_sse(self._mcp_image_start_event(name, arguments))
+                        generation_media_type = _tool_generation_media_type(tool, name)
+                        polling_image_task = bool(generation_media_type) and self._has_pending_async_task(tool_states)
+                        if generation_media_type:
+                            yield self._event_sse(self._mcp_generation_start_event(name, arguments, generation_media_type))
                         else:
                             yield self._event_sse(self._mcp_tool_start_event(name, arguments))
                         if tool is None:
                             result = f"工具 {name} 不存在"
-                        elif _looks_like_edit_image_tool(tool, name) and not self._has_edit_image_input(arguments):
+                        elif self._missing_required_image_input(tool, name, arguments):
                             result = self._missing_edit_image_input_result()
                         else:
                             result = await tool.ainvoke(arguments)
-                        if _looks_like_edit_image_tool(tool, name):
+                        if _tool_is_edit_image_tool(tool, name):
                             result_preview = str(result)[:300]
                             logger.info("MCP Agent edit_image [4/4] upstream result: tool=%s is_error=%s preview=%s",
                                         name, getattr(result, "isError", None), result_preview)
                         if image_edit_continuation is not None and name in image_edit_continuation.tool_names:
                             image_edit_continuation = None
-                        if image_tool:
+                        if generation_media_type:
                             if polling_image_task:
                                 image_poll_count += 1
-                            yield self._event_sse(self._mcp_image_result_event(name, result, image_poll_count))
+                            yield self._event_sse(self._mcp_image_result_event(name, result, image_poll_count, media_type=generation_media_type))
                         else:
                             yield self._event_sse(self._mcp_tool_result_event(name, result))
-                        self._remember_tool_result_state(tool_states, name, result)
+                        self._remember_tool_result_state(tool_states, tool, name, result)
                         messages.append(
                             ToolMessage(
                                 content=str(result),
@@ -945,6 +1575,29 @@ class LangChainMcpAgent:
                                 name=name,
                             )
                         )
+                        if self._has_pending_async_task(tool_states):
+                            await self._wait_before_async_task_poll()
+                            auto_query = await self._auto_query_pending_async_task(request, manager.tools, tool_states)
+                            if auto_query is not None:
+                                generation_media_type = _tool_generation_media_type(auto_query.tool, auto_query.tool.name) or self._dominant_generation_media_type(tool_states)
+                                if generation_media_type:
+                                    yield self._event_sse(self._mcp_generation_start_event(auto_query.tool.name, auto_query.arguments, generation_media_type))
+                                    image_poll_count += 1
+                                    yield self._event_sse(self._mcp_image_result_event(auto_query.tool.name, auto_query.result, image_poll_count, media_type=generation_media_type))
+                                else:
+                                    yield self._event_sse(self._mcp_tool_start_event(auto_query.tool.name, auto_query.arguments))
+                                    yield self._event_sse(self._mcp_tool_result_event(auto_query.tool.name, auto_query.result))
+                                messages.append(SystemMessage(content=self._auto_query_system_message(auto_query)))
+                                if self._has_failed_async_task(tool_states):
+                                    yield self._chunk_sse(completion_id, created, request.model, {"content": self._failed_async_task_message(tool_states) or IMAGE_TASK_FAILED_MESSAGE}, None)
+                                    yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
+                                    yield "data: [DONE]\n\n"
+                                    return
+                                if self._has_completed_async_task(tool_states):
+                                    yield self._chunk_sse(completion_id, created, request.model, {"content": self._completed_async_task_message(tool_states)}, None)
+                                    yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
+                                    yield "data: [DONE]\n\n"
+                                    return
                         next_continuation = self._next_image_edit_continuation(request, manager.tools, name, result)
                         if next_continuation is not None:
                             image_edit_continuation = next_continuation
@@ -985,9 +1638,9 @@ class LangChainMcpAgent:
 
     async def _complete_responses_chat(self, request: ChatCompletionRequest) -> dict[str, Any]:
         try:
-            async with McpConnectionManager(self._config_path()) as manager:
+            async with self._connection_manager(request) as manager:
                 tools = {tool.name: tool for tool in manager.tools}
-                input_items = self._responses_input(request, manager.tools)
+                input_items = self._responses_input(request, self._model_visible_tools(request, manager.tools))
                 logger.info(
                     "Responses MCP Agent request start: model=%s upstream_model=%s tools=%s",
                     request.model,
@@ -1013,13 +1666,21 @@ class LangChainMcpAgent:
                     initial_tools = self._initial_round_tools(request, manager.tools)
                     if edit_tool_attempted:
                         initial_tools = self._edit_only_tools(initial_tools)
-                    round_tools = self._round_tools(initial_tools, image_edit_continuation)
+                    round_tools = self._round_tools(request, initial_tools, image_edit_continuation, tool_states)
                     response = await self._post_responses(request, input_items, round_tools)
                     tool_calls = self._responses_tool_calls(response)
                     if not tool_calls:
                         if self._should_continue_async_task_poll(tool_states, round_index):
+                            auto_query = await self._auto_query_pending_async_task(request, manager.tools, tool_states)
                             input_items.extend(self._responses_message_items(response))
-                            input_items.append({"role": "system", "content": self._async_task_poll_instruction(manager.tools)})
+                            if auto_query is not None:
+                                input_items.append({"role": "system", "content": self._auto_query_system_message(auto_query)})
+                                if self._has_failed_async_task(tool_states):
+                                    return self._plain_response(request, self._failed_async_task_message(tool_states) or IMAGE_TASK_FAILED_MESSAGE)
+                                if self._has_completed_async_task(tool_states):
+                                    return self._plain_response(request, self._completed_async_task_message(tool_states))
+                                continue
+                            input_items.append({"role": "system", "content": self._async_task_poll_instruction(request, manager.tools, tool_states)})
                             continue
                         return self._responses_to_chat_completion(request, response)
 
@@ -1044,26 +1705,36 @@ class LangChainMcpAgent:
                             })
                             continue
                         tool = tools.get(name)
+                        if self._is_duplicate_pending_submit_call(tool, tool_states):
+                            result = self._pending_duplicate_submit_message(name, tool_states)
+                            input_items.append(
+                                {
+                                    "type": "function_call_output",
+                                    "call_id": str(tool_call.get("call_id") or f"call_{uuid.uuid4().hex}"),
+                                    "output": result,
+                                }
+                            )
+                            continue
                         arguments = self._tool_arguments(request, tool, name, tool_call.get("arguments", {}) or {})
                         arguments = await self._prepare_edit_image_arguments(request, tools, tool, name, arguments, tool_states)
                         logger.info("Responses MCP Agent tool call: name=%s args=%s", name, _summarize_tool_arguments(arguments))
-                        if _looks_like_edit_image_tool(tool, name):
+                        if _tool_is_edit_image_tool(tool, name):
                             logger.info("MCP Agent edit_image [3/4] FINAL args to upstream: tool=%s summary=%s image=%s",
                                         name, _summarize_tool_arguments(arguments), _image_args_summary(arguments))
                             edit_tool_attempted = True
                         if tool is None:
                             result = f"工具 {name} 不存在"
-                        elif _looks_like_edit_image_tool(tool, name) and not self._has_edit_image_input(arguments):
+                        elif self._missing_required_image_input(tool, name, arguments):
                             result = self._missing_edit_image_input_result()
                         else:
                             result = await tool.ainvoke(arguments)
-                        if _looks_like_edit_image_tool(tool, name):
+                        if _tool_is_edit_image_tool(tool, name):
                             result_preview = str(result)[:300]
                             logger.info("MCP Agent edit_image [4/4] upstream result: tool=%s is_error=%s preview=%s",
                                         name, getattr(result, "isError", None), result_preview)
                         if image_edit_continuation is not None and name in image_edit_continuation.tool_names:
                             image_edit_continuation = None
-                        self._remember_tool_result_state(tool_states, name, result)
+                        self._remember_tool_result_state(tool_states, tool, name, result)
                         input_items.append(
                             {
                                 "type": "function_call_output",
@@ -1099,9 +1770,9 @@ class LangChainMcpAgent:
         completion_id = f"chatcmpl-{uuid.uuid4().hex}"
         created = int(time.time())
         try:
-            async with McpConnectionManager(self._config_path()) as manager:
+            async with self._connection_manager(request) as manager:
                 tools = {tool.name: tool for tool in manager.tools}
-                input_items = self._responses_input(request, manager.tools)
+                input_items = self._responses_input(request, self._model_visible_tools(request, manager.tools))
                 logger.info(
                     "Responses MCP Agent stream start: model=%s upstream_model=%s tools=%s",
                     request.model,
@@ -1130,13 +1801,35 @@ class LangChainMcpAgent:
                     initial_tools = self._initial_round_tools(request, manager.tools)
                     if edit_tool_attempted:
                         initial_tools = self._edit_only_tools(initial_tools)
-                    round_tools = self._round_tools(initial_tools, image_edit_continuation)
+                    round_tools = self._round_tools(request, initial_tools, image_edit_continuation, tool_states)
                     response = await self._post_responses(request, input_items, round_tools)
                     tool_calls = self._responses_tool_calls(response)
                     if not tool_calls:
                         if self._should_continue_async_task_poll(tool_states, round_index):
+                            auto_query = await self._auto_query_pending_async_task(request, manager.tools, tool_states)
                             input_items.extend(self._responses_message_items(response))
-                            input_items.append({"role": "system", "content": self._async_task_poll_instruction(manager.tools)})
+                            if auto_query is not None:
+                                generation_media_type = _tool_generation_media_type(auto_query.tool, auto_query.tool.name) or self._dominant_generation_media_type(tool_states)
+                                if generation_media_type:
+                                    yield self._event_sse(self._mcp_generation_start_event(auto_query.tool.name, auto_query.arguments, generation_media_type))
+                                    image_poll_count += 1
+                                    yield self._event_sse(self._mcp_image_result_event(auto_query.tool.name, auto_query.result, image_poll_count, media_type=generation_media_type))
+                                else:
+                                    yield self._event_sse(self._mcp_tool_start_event(auto_query.tool.name, auto_query.arguments))
+                                    yield self._event_sse(self._mcp_tool_result_event(auto_query.tool.name, auto_query.result))
+                                input_items.append({"role": "system", "content": self._auto_query_system_message(auto_query)})
+                                if self._has_failed_async_task(tool_states):
+                                    yield self._chunk_sse(completion_id, created, request.model, {"content": self._failed_async_task_message(tool_states) or IMAGE_TASK_FAILED_MESSAGE}, None)
+                                    yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
+                                    yield "data: [DONE]\n\n"
+                                    return
+                                if self._has_completed_async_task(tool_states):
+                                    yield self._chunk_sse(completion_id, created, request.model, {"content": self._completed_async_task_message(tool_states)}, None)
+                                    yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
+                                    yield "data: [DONE]\n\n"
+                                    return
+                                continue
+                            input_items.append({"role": "system", "content": self._async_task_poll_instruction(request, manager.tools, tool_states)})
                             continue
                         content = self._responses_output_text(response)
                         if content:
@@ -1169,38 +1862,48 @@ class LangChainMcpAgent:
                             })
                             continue
                         tool = tools.get(name)
+                        if self._is_duplicate_pending_submit_call(tool, tool_states):
+                            result = self._pending_duplicate_submit_message(name, tool_states)
+                            input_items.append(
+                                {
+                                    "type": "function_call_output",
+                                    "call_id": str(tool_call.get("call_id") or f"call_{uuid.uuid4().hex}"),
+                                    "output": result,
+                                }
+                            )
+                            continue
                         arguments = self._tool_arguments(request, tool, name, tool_call.get("arguments", {}) or {})
                         arguments = await self._prepare_edit_image_arguments(request, tools, tool, name, arguments, tool_states)
                         logger.info("Responses MCP Agent stream tool call: name=%s args=%s", name, _summarize_tool_arguments(arguments))
-                        if _looks_like_edit_image_tool(tool, name):
+                        if _tool_is_edit_image_tool(tool, name):
                             logger.info("MCP Agent edit_image [3/4] FINAL args to upstream: tool=%s summary=%s image=%s",
                                         name, _summarize_tool_arguments(arguments), _image_args_summary(arguments))
                             edit_tool_attempted = True
-                        image_tool = _is_image_generation_tool(tool, name)
-                        polling_image_task = image_tool and self._has_pending_async_task(tool_states)
-                        if image_tool:
-                            yield self._event_sse(self._mcp_image_start_event(name, arguments))
+                        generation_media_type = _tool_generation_media_type(tool, name)
+                        polling_image_task = bool(generation_media_type) and self._has_pending_async_task(tool_states)
+                        if generation_media_type:
+                            yield self._event_sse(self._mcp_generation_start_event(name, arguments, generation_media_type))
                         else:
                             yield self._event_sse(self._mcp_tool_start_event(name, arguments))
                         if tool is None:
                             result = f"工具 {name} 不存在"
-                        elif _looks_like_edit_image_tool(tool, name) and not self._has_edit_image_input(arguments):
+                        elif self._missing_required_image_input(tool, name, arguments):
                             result = self._missing_edit_image_input_result()
                         else:
                             result = await tool.ainvoke(arguments)
-                        if _looks_like_edit_image_tool(tool, name):
+                        if _tool_is_edit_image_tool(tool, name):
                             result_preview = str(result)[:300]
                             logger.info("MCP Agent edit_image [4/4] upstream result: tool=%s is_error=%s preview=%s",
                                         name, getattr(result, "isError", None), result_preview)
                         if image_edit_continuation is not None and name in image_edit_continuation.tool_names:
                             image_edit_continuation = None
-                        if image_tool:
+                        if generation_media_type:
                             if polling_image_task:
                                 image_poll_count += 1
-                            yield self._event_sse(self._mcp_image_result_event(name, result, image_poll_count))
+                            yield self._event_sse(self._mcp_image_result_event(name, result, image_poll_count, media_type=generation_media_type))
                         else:
                             yield self._event_sse(self._mcp_tool_result_event(name, result))
-                        self._remember_tool_result_state(tool_states, name, result)
+                        self._remember_tool_result_state(tool_states, tool, name, result)
                         input_items.append(
                             {
                                 "type": "function_call_output",
@@ -1208,6 +1911,29 @@ class LangChainMcpAgent:
                                 "output": result,
                             }
                         )
+                        if self._has_pending_async_task(tool_states):
+                            await self._wait_before_async_task_poll()
+                            auto_query = await self._auto_query_pending_async_task(request, manager.tools, tool_states)
+                            if auto_query is not None:
+                                generation_media_type = _tool_generation_media_type(auto_query.tool, auto_query.tool.name) or self._dominant_generation_media_type(tool_states)
+                                if generation_media_type:
+                                    yield self._event_sse(self._mcp_generation_start_event(auto_query.tool.name, auto_query.arguments, generation_media_type))
+                                    image_poll_count += 1
+                                    yield self._event_sse(self._mcp_image_result_event(auto_query.tool.name, auto_query.result, image_poll_count, media_type=generation_media_type))
+                                else:
+                                    yield self._event_sse(self._mcp_tool_start_event(auto_query.tool.name, auto_query.arguments))
+                                    yield self._event_sse(self._mcp_tool_result_event(auto_query.tool.name, auto_query.result))
+                                input_items.append({"role": "system", "content": self._auto_query_system_message(auto_query)})
+                                if self._has_failed_async_task(tool_states):
+                                    yield self._chunk_sse(completion_id, created, request.model, {"content": self._failed_async_task_message(tool_states) or IMAGE_TASK_FAILED_MESSAGE}, None)
+                                    yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
+                                    yield "data: [DONE]\n\n"
+                                    return
+                                if self._has_completed_async_task(tool_states):
+                                    yield self._chunk_sse(completion_id, created, request.model, {"content": self._completed_async_task_message(tool_states)}, None)
+                                    yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
+                                    yield "data: [DONE]\n\n"
+                                    return
                         next_continuation = self._next_image_edit_continuation(request, manager.tools, name, result)
                         if next_continuation is not None:
                             image_edit_continuation = next_continuation
@@ -1299,6 +2025,7 @@ class LangChainMcpAgent:
     def _responses_input(self, request: ChatCompletionRequest, tools: list[McpAgentTool]) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": DEFAULT_MCP_AGENT_PROMPT},
+            {"role": "system", "content": _runtime_context_prompt(self.settings)},
             {"role": "system", "content": self._tool_context(tools)},
         ]
         last_user_index = self._last_user_message_index(request)
@@ -1449,13 +2176,77 @@ class LangChainMcpAgent:
         openai_tools = [tool.to_openai_tool() for tool in tools]
         return model.bind_tools(openai_tools)
 
-    def _model_visible_tools(self, tools: list[McpAgentTool]) -> list[McpAgentTool]:
-        return [tool for tool in tools if not self._is_internal_tool(tool)]
+    def _model_visible_tools(self, request: ChatCompletionRequest, tools: list[McpAgentTool]) -> list[McpAgentTool]:
+        return [tool for tool in tools if self._is_visible_to_model(request, tool)]
+
+    def _tool_capability(self, tool: McpAgentTool | None) -> str:
+        if tool is None:
+            return ""
+        return _normalize_capability(getattr(tool, "capability", "")) or _fallback_tool_capability(tool, getattr(tool, "name", ""))
+
+    def _tool_query_capability(self, tool: McpAgentTool | None) -> str:
+        if tool is None:
+            return ""
+        capability = self._tool_capability(tool)
+        default_query_capability = _default_generation_query_capability(capability)
+        query_capability = _normalize_capability(getattr(tool, "query_capability", ""))
+        if query_capability == capability and default_query_capability:
+            return default_query_capability
+        if query_capability:
+            return query_capability
+        if default_query_capability:
+            return default_query_capability
+        return capability
 
     def _is_internal_tool(self, tool: McpAgentTool | None) -> bool:
         if tool is None:
             return False
-        return _is_url_to_base64_tool(tool.name)
+        return bool(getattr(tool, "is_internal", False) or _is_url_to_base64_tool(getattr(tool, "name", "")))
+
+    def _is_visible_to_model(self, request: ChatCompletionRequest, tool: McpAgentTool | None) -> bool:
+        if tool is None or self._is_internal_tool(tool):
+            return False
+        capability = self._tool_capability(tool)
+        declared_capability = getattr(tool, "declared_capability", True)
+        if capability and not declared_capability:
+            return False
+        if not getattr(tool, "auto_invoke", True):
+            return False
+        return True
+
+    def _is_visible_for_async_query(self, request: ChatCompletionRequest, tool: McpAgentTool | None, state: ToolResultState) -> bool:
+        if tool is None or self._is_internal_tool(tool):
+            return False
+        if not getattr(tool, "auto_invoke", True):
+            return False
+        if self._is_visible_to_model(request, tool):
+            return True
+        if self._is_pending_source_submit_tool(tool, state):
+            return False
+        return self._looks_like_task_query_tool(tool) or self._tool_accepts_task_id_argument(tool)
+
+    def _visible_tools_for_pending_query(self, request: ChatCompletionRequest, tools: list[McpAgentTool], states: list[ToolResultState]) -> list[McpAgentTool]:
+        state = self._pending_async_task_state(states)
+        if state is None:
+            return []
+        visible_tools = [
+            tool for tool in tools
+            if self._is_visible_for_async_query(request, tool, state)
+            and not self._is_pending_source_submit_tool(tool, state)
+            and getattr(tool, "auto_invoke", True)
+            and not self._is_internal_tool(tool)
+        ]
+        if state.query_capability:
+            capability_tools = [
+                tool for tool in visible_tools
+                if self._tool_capability(tool) == state.query_capability
+            ]
+            if capability_tools:
+                return capability_tools
+        return [
+            tool for tool in visible_tools
+            if bool(getattr(tool, "accepts_task_ids", False)) or self._looks_like_task_query_tool(tool)
+        ]
 
     def _is_visible_tool_call(self, round_tools: list[McpAgentTool], tool_name: str) -> bool:
         return any(tool.name == tool_name for tool in round_tools)
@@ -1468,16 +2259,27 @@ class LangChainMcpAgent:
             )
         return f"工具 {tool_name} 当前不可用。请根据本轮可见工具重新选择。"
 
-    def _round_tools(self, tools: list[McpAgentTool], continuation: ImageEditContinuation | None) -> list[McpAgentTool]:
+    def _round_tools(
+        self,
+        request: ChatCompletionRequest,
+        tools: list[McpAgentTool],
+        continuation: ImageEditContinuation | None,
+        states: list[ToolResultState],
+    ) -> list[McpAgentTool]:
+        pending_tools = self._visible_tools_for_pending_query(request, tools, states)
+        if self._pending_async_task_state(states) is not None:
+            return pending_tools
+        if pending_tools:
+            return pending_tools
         if continuation is None:
             return tools
         return [tool for tool in tools if tool.name in continuation.tool_names]
 
     def _edit_only_tools(self, tools: list[McpAgentTool]) -> list[McpAgentTool]:
-        return [tool for tool in tools if _looks_like_edit_image_tool(tool, tool.name)]
+        return [tool for tool in tools if _tool_is_edit_image_tool(tool, tool.name)]
 
     def _initial_round_tools(self, request: ChatCompletionRequest, tools: list[McpAgentTool]) -> list[McpAgentTool]:
-        return self._model_visible_tools(tools)
+        return self._model_visible_tools(request, tools)
 
     def _next_image_edit_continuation(
         self,
@@ -1491,7 +2293,7 @@ class LangChainMcpAgent:
         cache_path = _extract_cache_path(str(result))
         if not cache_path:
             return None
-        edit_tools = [tool.name for tool in tools if _looks_like_edit_image_tool(tool, tool.name)]
+        edit_tools = [tool.name for tool in tools if _tool_is_edit_image_tool(tool, tool.name)]
         if not edit_tools:
             return None
         return ImageEditContinuation(
@@ -1523,6 +2325,23 @@ class LangChainMcpAgent:
         if continuation is None:
             return True
         return tool_name in continuation.tool_names
+
+    def _pending_query_capability(self, states: list[ToolResultState]) -> str:
+        for state in reversed(states):
+            if not self._is_async_task_state(state):
+                continue
+            if not state.task_ids:
+                continue
+            if state.urls:
+                return ""
+            normalized_statuses = {status.strip().lower() for status in state.statuses}
+            if normalized_statuses & ASYNC_TASK_COMPLETED_STATUSES:
+                return ""
+            if normalized_statuses & ASYNC_TASK_FAILED_STATUSES:
+                return ""
+            if state.query_capability:
+                return state.query_capability
+        return ""
 
     def _latest_user_text(self, request: ChatCompletionRequest) -> str:
         index = self._last_user_message_index(request)
@@ -1593,10 +2412,214 @@ class LangChainMcpAgent:
     def _extra(self, request: ChatCompletionRequest, key: str) -> Any:
         return request_extra(request, key)
 
-    def _remember_tool_result_state(self, states: list[ToolResultState], tool_name: str, result: Any) -> None:
+    def _remember_tool_result_state(
+        self,
+        states: list[ToolResultState],
+        tool: McpAgentTool | str | None,
+        tool_name: str | Any = "",
+        result: Any = None,
+    ) -> None:
+        if isinstance(tool, str):
+            result = tool_name
+            tool_name = tool
+            tool = None
         state = _tool_result_state(tool_name, str(result))
         if state is not None:
+            state.media_type = _tool_generation_media_type(tool, tool_name)
+        if state is not None and tool is not None:
+            state.capability = self._tool_capability(tool)
+            state.query_capability = self._tool_query_capability(tool)
+            state.task_capability = _normalize_capability(getattr(tool, "task_capability", ""))
+            state.declared_capability = bool(getattr(tool, "declared_capability", True))
+            state.async_task = self._is_async_task_tool(tool)
+        if state is not None and not self._is_async_task_state(state):
+            logger.debug(
+                "MCP Agent ignoring non-async tool result state: tool=%s capability=%s",
+                tool_name,
+                state.capability,
+            )
+            return
+        if state is not None:
             states.append(state)
+
+    async def _auto_query_pending_async_task(
+        self,
+        request: ChatCompletionRequest,
+        tools: list[McpAgentTool],
+        states: list[ToolResultState],
+    ) -> AutoAsyncTaskQueryResult | None:
+        state = self._pending_async_task_state(states)
+        if state is None:
+            return None
+        query_tool = self._auto_query_tool(request, tools, state)
+        if query_tool is None:
+            logger.warning(
+                "MCP Agent could not find async query tool: source_tool=%s media_type=%s query_capability=%s task_ids=%s available_tools=%s",
+                state.tool_name,
+                state.media_type,
+                state.query_capability,
+                state.task_ids,
+                [
+                    {
+                        "name": tool.name,
+                        "capability": self._tool_capability(tool),
+                        "accepts_task_ids": bool(getattr(tool, "accepts_task_ids", False)),
+                        "schema_keys": sorted(self._tool_schema_properties(tool).keys()),
+                    }
+                    for tool in tools
+                    if self._is_visible_to_model(request, tool)
+                ],
+            )
+            return None
+        arguments = self._auto_query_arguments(query_tool, state)
+        if arguments is None:
+            logger.warning(
+                "MCP Agent could not build async query arguments: query_tool=%s schema_keys=%s task_ids=%s",
+                query_tool.name,
+                sorted(self._tool_schema_properties(query_tool).keys()),
+                state.task_ids,
+            )
+            return None
+        logger.info(
+            "MCP Agent auto-querying async task: tool=%s source_tool=%s args=%s",
+            query_tool.name,
+            state.tool_name,
+            _summarize_tool_arguments(arguments),
+        )
+        result = await query_tool.ainvoke(arguments)
+        self._remember_tool_result_state(states, query_tool, query_tool.name, result)
+        return AutoAsyncTaskQueryResult(
+            tool=query_tool,
+            arguments=arguments,
+            result=str(result),
+            call_id=f"auto_{uuid.uuid4().hex}",
+        )
+
+    def _pending_async_task_state(self, states: list[ToolResultState]) -> ToolResultState | None:
+        for state in reversed(states):
+            if not self._is_async_task_state(state):
+                continue
+            if not state.task_ids:
+                continue
+            normalized_statuses = {status.strip().lower() for status in state.statuses}
+            if normalized_statuses & ASYNC_TASK_COMPLETED_STATUSES:
+                return None
+            if normalized_statuses & ASYNC_TASK_FAILED_STATUSES:
+                return None
+            if normalized_statuses & ASYNC_TASK_PENDING_STATUSES:
+                return state
+            if state.urls:
+                return None
+            return state
+        return None
+
+    def _auto_query_tool(
+        self,
+        request: ChatCompletionRequest,
+        tools: list[McpAgentTool],
+        state: ToolResultState,
+    ) -> McpAgentTool | None:
+        candidates = [
+            tool for tool in tools
+            if self._is_visible_for_async_query(request, tool, state)
+            and not self._is_pending_source_submit_tool(tool, state)
+            and getattr(tool, "auto_invoke", True)
+            and not self._is_internal_tool(tool)
+            and (
+                (state.query_capability and self._tool_capability(tool) == state.query_capability)
+                or bool(getattr(tool, "accepts_task_ids", False))
+                or self._tool_accepts_task_id_argument(tool)
+                or self._looks_like_task_query_tool(tool)
+            )
+        ]
+        if state.query_capability:
+            for tool in candidates:
+                if self._tool_capability(tool) == state.query_capability:
+                    return tool
+        return candidates[0] if candidates else None
+
+    def _auto_query_arguments(self, tool: McpAgentTool, state: ToolResultState) -> dict[str, Any] | None:
+        task_ids = [task_id for task_id in state.task_ids if task_id]
+        if not task_ids:
+            return None
+        properties = self._tool_schema_properties(tool)
+        property_names = set(properties.keys())
+        list_keys = ("task_ids", "taskIds", "ids")
+        single_keys = ("task_id", "taskId", "id", "job_id", "jobId", "request_id", "requestId")
+        arguments: dict[str, Any] = {}
+        for key in list_keys:
+            if key in property_names:
+                arguments[key] = task_ids
+                return arguments
+        for key in single_keys:
+            if key in property_names:
+                arguments[key] = task_ids[0]
+                return arguments
+        if property_names:
+            return None
+        compact_name = re.sub(r"[^a-z0-9]+", "", f"{tool.name} {tool.mcp_name}".lower())
+        if "tasks" in compact_name or bool(getattr(tool, "accepts_task_ids", False)):
+            return {"task_ids": task_ids}
+        return {"task_id": task_ids[0]}
+
+    def _auto_query_system_message(self, query: AutoAsyncTaskQueryResult) -> str:
+        return (
+            "Python 网关已自动调用异步任务查询工具，不要再询问用户是否查询状态。\n"
+            f"查询工具: {query.tool.name}\n"
+            f"查询参数: {json.dumps(query.arguments, ensure_ascii=False)}\n"
+            f"查询结果: {query.result}"
+        )
+
+    @staticmethod
+    def _looks_like_task_query_tool(tool: McpAgentTool | None) -> bool:
+        if tool is None:
+            return False
+        if _looks_like_image_task_status_tool(tool, tool.name):
+            return True
+        compact_name = re.sub(r"[^a-z0-9]+", "", f"{tool.name} {tool.mcp_name}".lower())
+        return (
+            any(keyword in compact_name for keyword in ("querytask", "querytasks", "gettask", "gettasks", "polltask", "polltasks"))
+            or bool(re.search(r"(query|get|poll)(image|audio|video)?tasks?$", compact_name))
+            or bool(re.search(r"(query|get|poll)(image|audio|video)tasks?", compact_name))
+        )
+
+    def _tool_accepts_task_id_argument(self, tool: McpAgentTool | None) -> bool:
+        properties = self._tool_schema_properties(tool)
+        return any(key in properties for key in ("task_id", "taskId", "task_ids", "taskIds", "id", "ids", "job_id", "jobId"))
+
+    def _is_generation_submit_tool(self, tool: McpAgentTool | None) -> bool:
+        if tool is None:
+            return False
+        capability = self._tool_capability(tool)
+        if capability == MCP_IMAGE_GENERATION_QUERY or capability.endswith(".generation.query"):
+            return False
+        if self._looks_like_task_query_tool(tool):
+            return False
+        if _default_generation_query_capability(capability):
+            return True
+        return bool(_tool_generation_media_type(tool, getattr(tool, "name", "")) and not self._tool_accepts_task_id_argument(tool))
+
+    def _is_pending_source_submit_tool(self, tool: McpAgentTool | None, state: ToolResultState) -> bool:
+        if tool is None or tool.name != state.tool_name:
+            return False
+        capability = _normalize_capability(state.capability)
+        if capability == MCP_IMAGE_GENERATION_QUERY or capability.endswith(".generation.query"):
+            return False
+        if self._looks_like_task_query_tool(tool):
+            return False
+        return True
+
+    def _pending_duplicate_submit_message(self, tool_name: str, states: list[ToolResultState]) -> str:
+        state = self._pending_async_task_state(states)
+        task_ids = ", ".join(state.task_ids) if state and state.task_ids else "unknown"
+        return (
+            f"工具 {tool_name} 未执行：已有异步生成任务正在进行，任务ID: {task_ids}。"
+            "请只使用任务查询工具轮询这个任务，不要重新提交生成任务。"
+        )
+
+    def _is_duplicate_pending_submit_call(self, tool: McpAgentTool | None, states: list[ToolResultState]) -> bool:
+        state = self._pending_async_task_state(states)
+        return state is not None and self._is_generation_submit_tool(tool)
 
     def _mcp_tool_start_event(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -1626,11 +2649,16 @@ class LangChainMcpAgent:
         }
 
     def _mcp_image_start_event(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        return self._mcp_generation_start_event(tool_name, arguments, "image")
+
+    def _mcp_generation_start_event(self, tool_name: str, arguments: dict[str, Any], media_type: str) -> dict[str, Any]:
+        media_label = self._mcp_generation_media_label(media_type)
         return {
             "type": "mcp_tool_start",
-            "category": "image",
+            "category": media_type,
+            "media_type": media_type,
             "status": "generating",
-            "message": "正在调用 MCP 图像工具生成图片",
+            "message": f"正在调用 MCP 工具生成{media_label}",
             "tool_name": tool_name,
             "arguments": self._public_tool_arguments(arguments),
         }
@@ -1641,24 +2669,33 @@ class LangChainMcpAgent:
         result: Any,
         poll_count: int,
         error_message: str | None = None,
+        media_type: str = "image",
     ) -> dict[str, Any]:
         result_text = str(result)
         parsed_result = _json_result(result_text) or {"text": result_text}
         state = _tool_result_state(tool_name, result_text)
-        has_image_result = bool(state and state.urls) or _has_image_reference(parsed_result)
+        if state is not None:
+            state.media_type = media_type
+        has_media_result = bool(state and state.urls) or _has_media_reference(parsed_result, media_type)
         tool_error_message = _mcp_tool_error_message(result_text, parsed_result)
         async_failure_message = self._failed_async_task_message([state]) if state is not None else None
         failure_message = error_message or tool_error_message or async_failure_message
         failed = bool(failure_message) or bool(state and self._has_failed_async_task([state]))
-        completed = has_image_result and not failed
-        pending = not failed and not completed
+        normalized_statuses = {status.strip().lower() for status in (state.statuses if state is not None else [])}
+        has_pending_status = bool(normalized_statuses & ASYNC_TASK_PENDING_STATUSES)
+        has_completed_status = bool(normalized_statuses & ASYNC_TASK_COMPLETED_STATUSES)
+        pending = not failed and (has_pending_status or (not has_completed_status and not has_media_result))
+        completed = not failed and not pending and (has_completed_status or has_media_result)
+        media_label = self._mcp_generation_media_label(media_type)
         return {
             "type": "mcp_tool_result",
-            "category": "image",
+            "category": media_type,
+            "media_type": media_type,
             "status": "error" if failed else ("pending" if pending else "done"),
-            "message": failure_message or ("图片任务仍在生成中" if pending else "图片生成结果已返回"),
+            "message": failure_message or (f"{media_label}任务仍在生成中" if pending else f"{media_label}生成结果已返回"),
             "tool_name": tool_name,
             "result": parsed_result,
+            "task_ids": state.task_ids if state is not None and state.task_ids else [],
             "poll_count": poll_count,
             "completed": completed,
             "failed": failed,
@@ -1666,6 +2703,13 @@ class LangChainMcpAgent:
             "error_message": failure_message if failed else None,
             "clear_card": failed,
         }
+
+    def _mcp_generation_media_label(self, media_type: str) -> str:
+        return {
+            "image": "图片",
+            "audio": "音频",
+            "video": "视频",
+        }.get(media_type, "内容")
 
     def _public_tool_arguments(self, arguments: dict[str, Any]) -> dict[str, Any]:
         public: dict[str, Any] = {}
@@ -1696,24 +2740,65 @@ class LangChainMcpAgent:
     def _should_continue_async_task_poll(self, states: list[ToolResultState], round_index: int) -> bool:
         return self._has_pending_async_task(states) and round_index < self._tool_round_limit(states)
 
+    def _is_async_task_tool(self, tool: McpAgentTool | None) -> bool:
+        if tool is None:
+            return False
+        capability = self._tool_capability(tool)
+        media_type = _tool_generation_media_type(tool, getattr(tool, "name", ""))
+        raw_task = getattr(tool, "task", {})
+        task = raw_task if isinstance(raw_task, dict) else {}
+        if task.get("async") is True:
+            return True
+        if capability in {MCP_IMAGE_GENERATION_SUBMIT, MCP_IMAGE_GENERATION_QUERY}:
+            return True
+        if media_type and _default_generation_query_capability(capability):
+            return True
+        if media_type and (
+            getattr(tool, "accepts_task_ids", False)
+            or self._looks_like_task_query_tool(tool)
+        ):
+            return True
+        return bool(getattr(tool, "accepts_task_ids", False) and self._tool_query_capability(tool))
+
+    def _is_async_task_state(self, state: ToolResultState | None) -> bool:
+        if state is None:
+            return False
+        if state.async_task:
+            return True
+        if state.capability in {MCP_IMAGE_GENERATION_SUBMIT, MCP_IMAGE_GENERATION_QUERY}:
+            return True
+        if state.query_capability == MCP_IMAGE_GENERATION_QUERY:
+            return True
+        if state.media_type in MCP_GENERATION_MEDIA_TYPES and state.task_ids:
+            return True
+        return bool(state.task_ids and state.query_capability and state.query_capability != state.capability)
+
     def _has_pending_async_task(self, states: list[ToolResultState]) -> bool:
         for state in reversed(states):
+            if not self._is_async_task_state(state):
+                continue
             if not state.task_ids:
                 continue
-            if state.urls:
-                return False
             if not state.statuses:
+                if state.urls:
+                    return False
                 return True
             normalized_statuses = {status.strip().lower() for status in state.statuses}
             if normalized_statuses & ASYNC_TASK_COMPLETED_STATUSES:
                 return False
             if normalized_statuses & ASYNC_TASK_FAILED_STATUSES:
                 return False
+            if normalized_statuses & ASYNC_TASK_PENDING_STATUSES:
+                return True
+            if state.urls:
+                return False
             return True
         return False
 
     def _has_failed_async_task(self, states: list[ToolResultState]) -> bool:
         for state in reversed(states):
+            if not self._is_async_task_state(state):
+                continue
             if not state.task_ids:
                 continue
             normalized_statuses = {status.strip().lower() for status in state.statuses}
@@ -1723,21 +2808,31 @@ class LangChainMcpAgent:
 
     def _failed_async_task_message(self, states: list[ToolResultState]) -> str | None:
         for state in reversed(states):
+            if not self._is_async_task_state(state):
+                continue
             if not state.task_ids:
                 continue
             normalized_statuses = {status.strip().lower() for status in state.statuses}
             if normalized_statuses & ASYNC_TASK_FAILED_STATUSES:
+                if state.media_type and state.media_type != "image":
+                    return f"{self._mcp_generation_media_label(state.media_type)}生成失败了，请稍后重试"
                 return IMAGE_TASK_FAILED_MESSAGE
         return None
 
     def _has_completed_async_task(self, states: list[ToolResultState]) -> bool:
         for state in reversed(states):
+            if not self._is_async_task_state(state):
+                continue
             if not state.task_ids:
                 continue
-            if state.urls:
-                return True
             normalized_statuses = {status.strip().lower() for status in state.statuses}
+            if normalized_statuses & ASYNC_TASK_FAILED_STATUSES:
+                return False
+            if normalized_statuses & ASYNC_TASK_PENDING_STATUSES:
+                return False
             if normalized_statuses & ASYNC_TASK_COMPLETED_STATUSES:
+                return True
+            if state.urls:
                 return True
         return False
 
@@ -1746,12 +2841,13 @@ class LangChainMcpAgent:
         if interval > 0:
             await asyncio.sleep(interval)
 
-    def _async_task_poll_instruction(self, tools: list[McpAgentTool]) -> str:
+    def _async_task_poll_instruction(self, request: ChatCompletionRequest, tools: list[McpAgentTool], states: list[ToolResultState]) -> str:
+        visible_tools = self._visible_tools_for_pending_query(request, tools, states)
         return (
             "上一轮 MCP 工具返回了仍在运行的异步任务。不要询问用户是否查询状态；"
-            "请根据可用 MCP 工具清单自行选择合适的任务查询/状态查询工具继续轮询。"
-            "如果工具清单中没有可用的查询工具，或轮询后任务仍未完成，再把任务 id 和当前状态返回给用户。"
-            f"\n{self._tool_context(tools)}"
+            "请仅从当前暴露的任务查询 capability 中继续轮询。"
+            "如果当前没有可用的查询 capability，或轮询后任务仍未完成，再把任务 id 和当前状态返回给用户。"
+            f"\n{self._tool_context(visible_tools)}"
         )
 
     def _async_task_completion_instruction(self, states: list[ToolResultState]) -> str:
@@ -1762,11 +2858,17 @@ class LangChainMcpAgent:
         )
 
     def _completed_async_task_message(self, states: list[ToolResultState]) -> str:
-        completed_states = [state for state in states if state.task_ids and (state.urls or ({status.strip().lower() for status in state.statuses} & ASYNC_TASK_COMPLETED_STATUSES))]
+        completed_states = [
+            state for state in states
+            if self._is_async_task_state(state)
+            and state.task_ids
+            and (state.urls or ({status.strip().lower() for status in state.statuses} & ASYNC_TASK_COMPLETED_STATUSES))
+        ]
         if not completed_states:
             return "异步任务已完成。"
 
-        lines = ["图片任务已完成。"]
+        media_type = self._dominant_generation_media_type(completed_states) or "image"
+        lines = [f"{self._mcp_generation_media_label(media_type)}任务已完成。"]
         seen_urls: set[str] = set()
         for state in completed_states[-3:]:
             detail_parts: list[str] = []
@@ -1786,13 +2888,19 @@ class LangChainMcpAgent:
         if not states:
             return "工具调用轮次过多，已停止。请把问题拆小后再试。"
 
+        media_type = self._dominant_generation_media_type(states)
+        if media_type:
+            message = f"{self._mcp_generation_media_label(media_type)}生成超时，请重试。工具调用轮次过多，已停止。"
+        else:
+            message = ""
+
         is_image_task = any(
             "generate_image" in state.tool_name.lower() or "edit_image" in state.tool_name.lower()
             for state in states
         )
-        if is_image_task:
+        if not message and is_image_task:
             message = "图片生成超时，请重试。"
-        else:
+        elif not message:
             message = "工具调用轮次过多，已停止。请把问题拆小后再试。"
 
         lines = [message, "已保留最近工具返回的任务状态，后续可用这些信息继续查询："]
@@ -1809,7 +2917,6 @@ class LangChainMcpAgent:
         return "\n".join(lines)
 
     def _tool_context(self, tools: list[McpAgentTool]) -> str:
-        tools = self._model_visible_tools(tools)
         if not tools:
             return "当前已加载的 MCP 工具清单为空。"
 
@@ -1818,15 +2925,38 @@ class LangChainMcpAgent:
             name = str(getattr(tool, "name", "") or "unknown")
             mcp_name = str(getattr(tool, "mcp_name", "") or "")
             description = str(getattr(tool, "description", "") or "无描述")
+            capability = str(getattr(tool, "capability", "") or "")
+            requires = ", ".join(getattr(tool, "requires", []) or [])
+            task = getattr(tool, "task", {}) or {}
+            query_capability = str(getattr(tool, "query_capability", "") or "")
+            parts = [description]
+            if capability:
+                parts.append(f"capability={capability}")
+            if requires:
+                parts.append(f"requires={requires}")
+            if isinstance(task, dict) and task:
+                task_flag = "async=true" if task.get("async") is True else ""
+                if task_flag:
+                    parts.append(task_flag)
+                if query_capability:
+                    parts.append(f"query={query_capability}")
+            detail = "，".join(part for part in parts if part)
             if mcp_name and mcp_name != name:
-                lines.append(f"- {name}（MCP: {mcp_name}）：{description}")
+                lines.append(f"- {name}（MCP: {mcp_name}）：{detail}")
             else:
-                lines.append(f"- {name}：{description}")
+                lines.append(f"- {name}：{detail}")
         return "\n".join(lines)
+
+    def _dominant_generation_media_type(self, states: list[ToolResultState]) -> str:
+        for state in reversed(states):
+            if state.media_type in MCP_GENERATION_MEDIA_TYPES:
+                return state.media_type
+        return ""
 
     def _tool_arguments(self, request: ChatCompletionRequest, tool: McpAgentTool | None, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         normalized = dict(arguments or {})
-        if tool is None or not _looks_like_edit_image_tool(tool, tool_name):
+        normalized = self._attach_source_image_url(request, tool, tool_name, normalized)
+        if tool is None or not _tool_is_edit_image_tool(tool, tool_name):
             return normalized
         logger.info("MCP Agent edit_image [1/4] _tool_arguments: tool=%s input_keys=%s", tool_name, list(normalized.keys()))
         normalized = self._resolve_cached_image_paths(normalized)
@@ -1834,6 +2964,67 @@ class LangChainMcpAgent:
         logger.info("MCP Agent edit_image [1/4] _tool_arguments done: output_keys=%s image_summary=%s",
                      list(result.keys()), _image_args_summary(result))
         return result
+
+    def _attach_source_image_url(
+        self,
+        request: ChatCompletionRequest,
+        tool: McpAgentTool | None,
+        tool_name: str,
+        arguments: dict[str, Any],
+    ) -> dict[str, Any]:
+        if tool is None or _tool_is_edit_image_tool(tool, tool_name):
+            return arguments
+        if _tool_generation_media_type(tool, tool_name) != "video":
+            return arguments
+
+        target_key = self._preferred_source_image_url_key(tool, arguments)
+        if not target_key:
+            return arguments
+        if self._has_source_image_url(arguments):
+            return arguments
+
+        source_url = self._first_source_image_url(request)
+        if not source_url:
+            return arguments
+
+        patched = dict(arguments)
+        patched[target_key] = source_url
+        logger.info("MCP Agent attached source image URL for video tool: tool=%s key=%s url=%s", tool_name, target_key, source_url[:200])
+        return patched
+
+    def _preferred_source_image_url_key(self, tool: McpAgentTool | None, arguments: dict[str, Any]) -> str:
+        properties = self._tool_schema_properties(tool)
+        for key in SOURCE_IMAGE_URL_KEYS:
+            if key in arguments:
+                return key
+        for key in SOURCE_IMAGE_URL_KEYS:
+            if key in properties:
+                return key
+        lowered_properties = {key.lower(): key for key in properties.keys()}
+        for key in SOURCE_IMAGE_URL_KEYS:
+            found = lowered_properties.get(key.lower())
+            if found:
+                return found
+        return ""
+
+    @staticmethod
+    def _has_source_image_url(arguments: dict[str, Any]) -> bool:
+        for key in SOURCE_IMAGE_URL_KEYS:
+            value = arguments.get(key)
+            if isinstance(value, str) and _is_provider_reachable_image_url(value):
+                return True
+        return False
+
+    def _missing_required_image_input(self, tool: McpAgentTool | None, tool_name: str, arguments: dict[str, Any]) -> bool:
+        if tool is None:
+            return False
+        requires = getattr(tool, "requires", []) or []
+        requires_image_input = "image_input" in {item.strip() for item in requires if isinstance(item, str)}
+        if not requires_image_input and not _tool_is_edit_image_tool(tool, tool_name):
+            return False
+        if _tool_is_edit_image_tool(tool, tool_name):
+            return not self._has_edit_image_input(arguments)
+        return not (self._has_edit_image_input(arguments) or self._has_source_image_url(arguments))
 
     async def _prepare_edit_image_arguments(
         self,
@@ -1844,7 +3035,7 @@ class LangChainMcpAgent:
         arguments: dict[str, Any],
         tool_states: list[ToolResultState],
     ) -> dict[str, Any]:
-        if tool is None or not _looks_like_edit_image_tool(tool, tool_name):
+        if tool is None or not _tool_is_edit_image_tool(tool, tool_name):
             return arguments
         logger.info("MCP Agent edit_image [2/4] _prepare_edit_image_arguments: tool=%s input=%s", tool_name, _image_args_summary(arguments))
         prepared = self._normalize_inline_edit_image_input(arguments)
@@ -2022,6 +3213,14 @@ class LangChainMcpAgent:
         for key in EDIT_IMAGE_INLINE_OBJECT_KEYS:
             if key in properties:
                 return key
+        for key in ("image_urls", "input_image_urls"):
+            if key in arguments:
+                return key
+        for key in ("image_urls", "input_image_urls"):
+            if key in properties:
+                return key
+        if any(key in properties for key in ("image_url", "input_image_url")):
+            return "image_urls"
         for key in EDIT_IMAGE_PREFERRED_URL_KEYS:
             if key in properties:
                 return key
@@ -2033,6 +3232,13 @@ class LangChainMcpAgent:
     @staticmethod
     def _tool_schema_properties(tool: McpAgentTool | None) -> dict[str, Any]:
         schema = getattr(tool, "input_schema", None)
+        if not isinstance(schema, dict) and tool is not None and hasattr(tool, "to_openai_tool"):
+            try:
+                openai_tool = tool.to_openai_tool()
+                function = openai_tool.get("function") if isinstance(openai_tool, dict) else None
+                schema = function.get("parameters") if isinstance(function, dict) else None
+            except Exception:
+                schema = None
         if not isinstance(schema, dict):
             return {}
         properties = schema.get("properties")
@@ -2252,6 +3458,7 @@ class LangChainMcpAgent:
     def _messages(self, request: ChatCompletionRequest, tools: list[McpAgentTool]) -> list[BaseMessage]:
         messages: list[BaseMessage] = [
             SystemMessage(content=DEFAULT_MCP_AGENT_PROMPT),
+            SystemMessage(content=_runtime_context_prompt(self.settings)),
             SystemMessage(content=self._tool_context(tools)),
         ]
         file_context = self._file_context(request)
@@ -2312,10 +3519,12 @@ class LangChainMcpAgent:
             return ""
 
         lines = [
-            "Java 已随本次请求转发附件。需要图像编辑、图生图、OCR 或文件相关 MCP 能力时，"
+            "Java 已随本次请求转发附件。需要图像编辑、图生图、图生视频、OCR 或文件相关 MCP 能力时，"
             "请直接调用匹配的 MCP 工具。如果附件里有已内联的图片数据，网关会自动附加；"
             "如果只有图片 URL，也可以把 URL 放入工具的 image_url/url/image_urls 参数，"
-            "Python 网关会在后端自动下载并转换为 base64。"
+            "Python 网关会在后端自动下载并转换为 base64；"
+            "如果图生视频工具需要 image_url/input_image_url/first_frame_url 等图片 URL 参数，"
+            "即使上下文没有暴露真实 URL，也直接调用该工具，网关会在调用前自动补齐。"
         ]
         for index, item in enumerate(files, start=1):
             if not isinstance(item, dict):

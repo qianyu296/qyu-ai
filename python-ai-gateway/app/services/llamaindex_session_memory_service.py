@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from hashlib import sha256
 from typing import Any
+from uuid import NAMESPACE_URL, uuid5
 
 from qdrant_client import models as qdrant_models
 
@@ -226,7 +227,7 @@ class LlamaIndexSessionMemoryService:
             "embedding_model": self.rag_service.resolve_embedding_model(request.runtime),
         }
         metadata.update(self.rag_service._safe_metadata(message.metadata))
-        return TextNode(id_=embedding_ref, text=content, metadata=metadata)
+        return TextNode(id_=self._point_id(embedding_ref), text=content, metadata=metadata)
 
     def _metadata_filters(self, user_id: str, chat_id: str) -> MetadataFilters:
         return MetadataFilters(
@@ -258,6 +259,9 @@ class LlamaIndexSessionMemoryService:
     def _embedding_ref(self, user_id: str, chat_id: str, message_id: str, content_hash: str) -> str:
         value = f"{user_id}:{chat_id}:{message_id}:{content_hash}"
         return "session_msg:" + sha256(value.encode("utf-8")).hexdigest()[:32]
+
+    def _point_id(self, embedding_ref: str) -> str:
+        return str(uuid5(NAMESPACE_URL, "qyu-ai-session-memory:" + embedding_ref))
 
     def _content_hash(self, content: str) -> str:
         return sha256(content.strip().encode("utf-8")).hexdigest()

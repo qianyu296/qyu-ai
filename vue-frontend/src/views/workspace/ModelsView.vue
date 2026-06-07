@@ -29,6 +29,7 @@ const PARAM_KEYS_HIDDEN_FROM_ADVANCED = [
   'max_context_tokens',
   'max_tokens',
   'reasoning_effort',
+  'route_weight',
 ]
 
 const REASONING_EFFORT_VALUES = ['low', 'medium', 'high', 'xhigh'] as const
@@ -51,6 +52,7 @@ interface ModelFormState {
   contextWindow: string
   maxContextTokens: string
   maxTokens: string
+  routeWeight: string
   reasoningEffort: ReasoningEffort
   metaText: string
   paramsText: string
@@ -73,10 +75,12 @@ const props = withDefaults(defineProps<{
   mode?: 'list' | 'create' | 'edit'
   modelId?: string
   embedded?: boolean
+  readonly?: boolean
 }>(), {
   mode: 'list',
   modelId: '',
   embedded: false,
+  readonly: false,
 })
 
 const { t, locale } = useI18n()
@@ -106,6 +110,7 @@ const isAddingRemoteModels = ref(false)
 const remoteFetchError = ref('')
 
 let searchTimer: number | undefined
+let baseModelsRequest: Promise<void> | null = null
 
 function createEmptyForm(): ModelFormState {
   return {
@@ -126,6 +131,7 @@ function createEmptyForm(): ModelFormState {
     contextWindow: '',
     maxContextTokens: '',
     maxTokens: '',
+    routeWeight: '100',
     reasoningEffort: '',
     metaText: '{}',
     paramsText: '{}',
@@ -145,8 +151,19 @@ const hasTags = computed(() => tags.value.length > 0)
 const activeModelCount = computed(() => models.value.filter((model) => model.isActive).length)
 const inactiveModelCount = computed(() => Math.max(models.value.length - activeModelCount.value, 0))
 const providerCount = computed(() => new Set(models.value.map((model) => model.provider || 'openai')).size)
+const routeModelIdPreview = computed(() => {
+  const upstreamId = form.value.upstreamId.trim()
+  const upstreamModelId = form.value.baseModelId.trim()
+  if (upstreamId && upstreamModelId) {
+    return `${upstreamId}/${upstreamModelId}`
+  }
+  return form.value.id
+})
 const canSubmit = computed(() => {
-  return !!form.value.id.trim() && !!form.value.name.trim() && !!form.value.provider.trim()
+  const hasRouteId = form.value.upstreamId.trim()
+    ? !!form.value.baseModelId.trim()
+    : !!form.value.id.trim()
+  return hasRouteId && !!form.value.name.trim() && !!form.value.provider.trim()
 })
 const selectableRemoteModels = computed(() => remoteModels.value.filter((model) => !model.isAdded))
 const selectedRemoteModels = computed(() => {
@@ -330,6 +347,13 @@ function resolveEndpointValue(mode: ModelEndpointMode, endpoint: string) {
   return endpoint.trim()
 }
 
+function resolveRouteModelId(upstreamId: string, upstreamModelId: string, fallbackModelId: string) {
+  if (upstreamId && upstreamModelId) {
+    return `${upstreamId}/${upstreamModelId}`
+  }
+  return fallbackModelId
+}
+
 function assignNumericParam(params: JsonObject, key: string, rawValue: string) {
   delete params[key]
   const trimmed = rawValue.trim()
@@ -374,6 +398,7 @@ function fillForm(model: ModelAdminDetail) {
     contextWindow: extractNumericParam(params, ['context_window']),
     maxContextTokens: extractNumericParam(params, ['max_context_tokens']),
     maxTokens: extractNumericParam(params, ['max_tokens']),
+    routeWeight: String((model.routeWeight ?? extractNumericParam(params, ['route_weight'])) || '100'),
     reasoningEffort: extractReasoningEffort(params, meta),
     metaText: prettyJson(omitKeys(meta, ['description', 'profile_image_url', 'tags', 'reasoning_effort'])),
     paramsText: prettyJson(omitKeys(params, PARAM_KEYS_HIDDEN_FROM_ADVANCED)),
@@ -417,7 +442,9 @@ function updateRemoteModelAddedState() {
     const params = 'params' in model && model.params && typeof model.params === 'object'
       ? model.params as JsonObject
       : {}
-    const upstreamId = typeof params.upstream_id === 'string' ? params.upstream_id : ''
+    const upstreamId = typeof model.upstreamId === 'string' && model.upstreamId.trim()
+      ? model.upstreamId.trim()
+      : typeof params.upstream_id === 'string' ? params.upstream_id : ''
     const upstreamModelId = typeof params.model === 'string' ? params.model : model.baseModelId ?? model.id
     return upstreamId ? `${upstreamId}:${upstreamModelId}` : model.id
   }))
@@ -460,6 +487,10 @@ function closeFormModal() {
 }
 
 function openCreateModal() {
+  if (props.readonly) {
+    return
+  }
+  void loadBaseModels()
   formMode.value = 'create'
   formModelId.value = ''
   currentModelDetail.value = null
@@ -470,6 +501,10 @@ function openCreateModal() {
 }
 
 async function openEditModal(modelId: string) {
+  if (props.readonly) {
+    return
+  }
+  void loadBaseModels()
   formMode.value = 'edit'
   formModelId.value = modelId
   isFormModalOpen.value = true
@@ -487,12 +522,25 @@ async function openEditModal(modelId: string) {
 }
 
 async function loadBaseModels() {
-  try {
-    const response = await modelApi.getBaseModels()
-    baseModels.value = response.data ?? []
-  } catch {
-    baseModels.value = []
+  if (baseModels.value.length) {
+    return
   }
+  if (baseModelsRequest) {
+    return baseModelsRequest
+  }
+
+  baseModelsRequest = modelApi.getBaseModels()
+    .then((response) => {
+      baseModels.value = response.data ?? []
+    })
+    .catch(() => {
+      baseModels.value = []
+    })
+    .finally(() => {
+      baseModelsRequest = null
+    })
+
+  return baseModelsRequest
 }
 
 async function loadOpenAiUpstreams() {
@@ -568,12 +616,15 @@ function buildPayload(): CreateModelAdminRequest {
   assignNumericParam(params, 'context_window', form.value.contextWindow)
   assignNumericParam(params, 'max_context_tokens', form.value.maxContextTokens)
   assignNumericParam(params, 'max_tokens', form.value.maxTokens)
+  assignNumericParam(params, 'route_weight', form.value.routeWeight)
   delete params.reasoning_effort
   delete meta.reasoning_effort
   if (form.value.reasoningEffort) { params.reasoning_effort = form.value.reasoningEffort }
 
   return {
-    id: form.value.id.trim(),
+    id: isEditMode.value
+      ? form.value.id.trim()
+      : resolveRouteModelId(upstreamId, form.value.baseModelId.trim(), form.value.id.trim()),
     name: form.value.name.trim(),
     provider: form.value.provider.trim() || 'openai',
     upstreamId: upstreamId || null,
@@ -642,6 +693,7 @@ function buildCreatePayloadFromRemoteModel(model: RemoteModelCandidate): CreateM
 
   if (upstreamId) { params.upstream_id = upstreamId }
   params.model = model.upstreamModelId
+  params.route_weight = 100
   if (upstream?.baseUrl) { params.base_url = upstream.baseUrl }
   if (upstream?.apiKey) { params.api_key = upstream.apiKey }
   if (model.description) { meta.description = model.description }
@@ -714,6 +766,9 @@ async function handleToggle(model: ModelAdminListItem) {
 }
 
 async function handleDelete(model: ModelAdminListItem) {
+  if (props.readonly) {
+    return
+  }
   const confirmed = await confirm({
     title: t('common.delete'),
     description: t('models.confirmDelete', { name: model.name }),
@@ -778,7 +833,7 @@ watch(searchQuery, () => {
 })
 
 onMounted(async () => {
-  await Promise.all([loadBaseModels(), loadTags(), loadModels(), loadOpenAiUpstreams()])
+  await Promise.all([loadTags(), loadModels(), loadOpenAiUpstreams()])
 })
 
 onBeforeUnmount(() => {
@@ -811,6 +866,7 @@ onBeforeUnmount(() => {
             {{ t('common.refresh') }}
           </button>
           <button
+            v-if="!props.readonly"
             type="button"
             class="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-medium text-white transition hover:bg-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500"
             @click="openCreateModal"
@@ -912,9 +968,10 @@ onBeforeUnmount(() => {
             <tr class="border-b border-gray-100 bg-gray-50 text-xs font-medium uppercase tracking-wide text-gray-500 dark:border-gray-800 dark:bg-gray-900/50 dark:text-gray-400">
               <th class="px-4 py-3 w-[40%]">{{ t('models.fields.name') }}</th>
               <th class="px-4 py-3 w-[15%]">{{ t('models.fields.provider') }}</th>
-              <th class="px-4 py-3 w-[12%]">{{ t('models.columns.status') }}</th>
-              <th class="px-4 py-3 w-[18%]">{{ t('models.fields.updatedAt') }}</th>
-              <th class="px-4 py-3 w-[15%] text-right">{{ t('models.columns.actions') }}</th>
+              <th class="px-4 py-3 w-[10%]">{{ t('models.fields.routeWeight') }}</th>
+              <th class="px-4 py-3 w-[12%]">用户端展示</th>
+              <th class="px-4 py-3 w-[13%]">{{ t('models.fields.updatedAt') }}</th>
+              <th class="px-4 py-3 w-[10%] text-right">{{ t('models.columns.actions') }}</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-gray-100 dark:divide-gray-800">
@@ -946,14 +1003,17 @@ onBeforeUnmount(() => {
               <td class="px-4 py-3 text-gray-600 dark:text-gray-400">
                 {{ model.provider || 'openai' }}
               </td>
+              <td class="px-4 py-3 font-mono text-xs text-gray-500 dark:text-gray-400">
+                {{ model.routeWeight ?? 100 }}
+              </td>
               <!-- Status -->
               <td class="px-4 py-3">
                 <button
                   type="button"
-                  class="inline-flex items-center gap-1.5 text-xs font-medium transition"
+                  class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-60"
                   :class="model.isActive
-                    ? 'text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300'
-                    : 'text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300'"
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:border-emerald-300 dark:border-emerald-900/70 dark:bg-emerald-950/30 dark:text-emerald-300'
+                    : 'border-gray-200 bg-gray-50 text-gray-500 hover:border-gray-300 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-400'"
                   @click="handleToggle(model)"
                 >
                   <span class="h-1.5 w-1.5 rounded-full" :class="model.isActive ? 'bg-emerald-500' : 'bg-gray-400'"></span>
@@ -967,7 +1027,19 @@ onBeforeUnmount(() => {
               </td>
               <!-- Actions -->
               <td class="px-4 py-3">
-                <div class="flex justify-end gap-1">
+                <div v-if="props.readonly" class="flex justify-end">
+                  <button
+                    type="button"
+                    class="rounded-md border px-2.5 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-60"
+                    :class="model.isActive
+                      ? 'border-amber-200 text-amber-700 hover:bg-amber-50 dark:border-amber-900/70 dark:text-amber-300 dark:hover:bg-amber-950/30'
+                      : 'border-emerald-200 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-900/70 dark:text-emerald-300 dark:hover:bg-emerald-950/30'"
+                    @click="handleToggle(model)"
+                  >
+                    {{ model.isActive ? t('common.disable') : t('common.enable') }}
+                  </button>
+                </div>
+                <div v-else class="flex justify-end gap-1">
                   <button
                     type="button"
                     class="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-xs text-gray-500 transition hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-200"
@@ -1021,7 +1093,7 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- Model Form Modal -->
-    <Teleport to="body">
+    <Teleport v-if="!props.readonly" to="body">
       <div
         v-if="isFormModalOpen"
         class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 px-4 py-8"
@@ -1179,13 +1251,16 @@ onBeforeUnmount(() => {
                 <h3 class="mb-3 text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">基本信息</h3>
                 <div class="grid gap-3 md:grid-cols-2">
                   <label class="block">
-                    <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.id') }}</span>
+                    <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.routeModelId') }}</span>
                     <input
                       v-model="form.id"
                       :disabled="isEditMode"
                       class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 outline-none transition focus:border-blue-400 focus:ring-1 focus:ring-blue-400 disabled:bg-gray-100 disabled:text-gray-500 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:focus:border-blue-500 dark:focus:ring-blue-500 dark:disabled:bg-gray-900/60 dark:disabled:text-gray-500"
                       placeholder="my-model-id"
                     />
+                    <span v-if="form.upstreamId && form.baseModelId" class="mt-1.5 block truncate font-mono text-xs text-gray-500 dark:text-gray-400">
+                      {{ routeModelIdPreview }}
+                    </span>
                   </label>
                   <label class="block">
                     <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.name') }}</span>
@@ -1202,7 +1277,7 @@ onBeforeUnmount(() => {
                     />
                   </label>
                   <label class="block">
-                    <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.baseModel') }}</span>
+                    <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('models.fields.upstreamModelId') }}</span>
                     <input
                       v-model="form.baseModelId"
                       class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 outline-none transition focus:border-blue-400 focus:ring-1 focus:ring-blue-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:focus:border-blue-500 dark:focus:ring-blue-500"
@@ -1312,7 +1387,7 @@ onBeforeUnmount(() => {
               <!-- Runtime Params -->
               <div class="mb-5">
                 <h3 class="mb-3 text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">{{ t('models.fields.runtimeParams') }}</h3>
-                <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                   <div class="block">
                     <span class="mb-1.5 block text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('models.fields.reasoningEffort') }}</span>
                     <div class="grid grid-cols-5 gap-0.5 rounded-lg bg-gray-100 p-0.5 dark:bg-gray-900">
@@ -1355,6 +1430,15 @@ onBeforeUnmount(() => {
                       inputmode="numeric"
                       class="w-full bg-transparent text-sm text-gray-900 outline-none placeholder:text-gray-400 dark:text-gray-100"
                       :placeholder="t('models.placeholders.maxTokens')"
+                    />
+                  </label>
+                  <label class="block rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 dark:border-gray-800 dark:bg-gray-900/60">
+                    <span class="mb-1 block text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('models.fields.routeWeight') }}</span>
+                    <input
+                      v-model="form.routeWeight"
+                      inputmode="numeric"
+                      class="w-full bg-transparent text-sm text-gray-900 outline-none placeholder:text-gray-400 dark:text-gray-100"
+                      :placeholder="t('models.placeholders.routeWeight')"
                     />
                   </label>
                 </div>

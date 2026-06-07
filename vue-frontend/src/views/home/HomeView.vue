@@ -3,12 +3,12 @@ import type { ApiError, ChatListItem, Model, SaveChatRequest } from '@/types'
 import { authApi } from '@/api/auth'
 import { getModelAvatarUrl } from '@/api/client'
 import { chatApi, normalizeChatTitle } from '@/api/chats'
-import { modelApi } from '@/api/models'
 import ChatNavbar from '@/components/chat/ChatNavbar.vue'
 import ModelSelector from '@/components/chat/ModelSelector.vue'
 import { useAuthGateStore } from '@/stores/authGate'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
+import { useMembershipStore } from '@/stores/membership'
 import { useModelStore } from '@/stores/model'
 import { setPendingInitialMessage } from '@/utils/pendingInitialMessage'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
@@ -19,6 +19,7 @@ import { toast } from 'vue-sonner'
 const authStore = useAuthStore()
 const authGate = useAuthGateStore()
 const chatStore = useChatStore()
+const membershipStore = useMembershipStore()
 const modelStore = useModelStore()
 const router = useRouter()
 const { t } = useI18n()
@@ -48,7 +49,8 @@ const heroModels = computed(() => {
     return [selectedModel.value]
   }
 
-  return modelStore.activeModels.slice(0, 4)
+  const defaultModel = resolveDefaultUsableModel()
+  return defaultModel ? [defaultModel] : []
 })
 
 const activeHeroModel = computed(() => heroModels.value[selectedModelIdx.value] ?? selectedModel.value ?? null)
@@ -72,6 +74,36 @@ const suggestionPrompts = computed(() => {
 })
 const canSubmit = computed(() => !!inputText.value.trim() && !isSubmitting.value)
 
+function resolveDefaultUsableModel() {
+  if (authStore.canAccessAdmin) {
+    return modelStore.defaultModel
+  }
+
+  if (!membershipStore.isMeResolved) {
+    return null
+  }
+
+  return modelStore.defaultAllowedModel(membershipStore.isModelAllowed) ?? null
+}
+
+function syncSelectedModel() {
+  const nextModel = selectedModel.value && (authStore.canAccessAdmin || membershipStore.isModelAllowed(selectedModel.value.id))
+    ? selectedModel.value
+    : resolveDefaultUsableModel()
+
+  if (nextModel?.id !== selectedModel.value?.id) {
+    selectedModel.value = nextModel
+  }
+}
+
+async function ensureMembershipLoaded() {
+  if (!authStore.isAuthenticated || authStore.canAccessAdmin || membershipStore.isMeResolved) {
+    return
+  }
+
+  await membershipStore.loadMe().catch(() => undefined)
+}
+
 function resizeTextarea() {
   const element = textareaRef.value
   if (!element) {
@@ -92,14 +124,12 @@ async function loadModels() {
   errorMsg.value = ''
 
   try {
-    const response = await modelApi.getModels()
-    modelStore.setModels(response.data ?? [])
-    if (!selectedModel.value) {
-      selectedModel.value = modelStore.defaultModel
-      selectedModelIdx.value = 0
-    }
+    await Promise.all([
+      modelStore.loadModels(),
+      ensureMembershipLoaded(),
+    ])
+    syncSelectedModel()
   } catch (error) {
-    modelStore.setModels([])
     errorMsg.value = `模型接口暂不可用：${getErrorMessage(error)}`
   } finally {
     modelStore.isLoading = false
@@ -126,7 +156,16 @@ async function handleStartChat() {
     }
   }
 
+  if (!selectedModel.value) {
+    syncSelectedModel()
+  }
+
   const finalContent = content
+
+  if (!selectedModel.value) {
+    errorMsg.value = t('home.noModelAvailable')
+    return
+  }
 
   isSubmitting.value = true
 
@@ -176,11 +215,9 @@ async function handleStartChat() {
 }
 
 watch(
-  () => modelStore.defaultModel,
-  (value) => {
-    if (!selectedModel.value) {
-      selectedModel.value = value
-    }
+  () => [modelStore.activeModels.map((model) => model.id).join('|'), membershipStore.isMeResolved, membershipStore.allowedModelIds.map((id) => id.trim().toLowerCase()).join('|')],
+  () => {
+    syncSelectedModel()
   },
   { immediate: true }
 )

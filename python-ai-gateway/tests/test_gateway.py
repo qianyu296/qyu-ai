@@ -1,5 +1,6 @@
 import asyncio
 import json
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
@@ -422,6 +423,43 @@ def test_internal_session_memory_query_respects_excluded_message_ids() -> None:
     payload = response.json()
     assert response.status_code == 200
     assert all(item["message_id"] != "m10" for item in payload["candidates"])
+
+
+def test_session_memory_uses_qdrant_compatible_point_id() -> None:
+    from app.schemas.session_memory import SessionMemoryIndexRequest
+    from app.services.llamaindex_session_memory_service import LlamaIndexSessionMemoryService
+
+    request = SessionMemoryIndexRequest.model_validate(
+        {
+            "userId": "user_1",
+            "chatId": "chat_alpha",
+            "messages": [
+                {
+                    "messageId": "m1",
+                    "role": "user",
+                    "content": "需要写入真实 Qdrant 的会话记忆。",
+                    "messageTs": 1717000001,
+                    "embeddingRef": "session_msg:123",
+                }
+            ],
+            "runtime": {
+                "provider": "qdrant",
+                "enabled": True,
+                "collectionName": "session_memory_gateway_point_id",
+                "embeddingEngine": "mock",
+                "embeddingModel": "mock-embedding",
+                "qdrantUrl": ":memory:",
+                "qdrantApiKey": "",
+            },
+        }
+    )
+
+    node = LlamaIndexSessionMemoryService()._build_node(request, request.messages[0])
+
+    assert node is not None
+    assert node.metadata["embedding_ref"] == "session_msg:123"
+    assert node.node_id != "session_msg:123"
+    assert str(UUID(node.node_id)) == node.node_id
 
 
 def test_chat_completion_requires_java_supplied_upstream() -> None:
@@ -1522,6 +1560,9 @@ def test_langchain_mcp_agent_includes_java_forwarded_files_in_message_context() 
 
     messages = agent._messages(request, [])
     context = "\n".join(str(getattr(message, "content", "")) for message in messages[:-1])
+    assert "运行时上下文" in context
+    assert "当前日期" in context
+    assert "Asia/Shanghai" in context
 
     assert "Java 已随本次请求转发附件" in context
     assert "input.png" in context
@@ -1574,6 +1615,41 @@ def test_mcp_agent_rewrites_attachment_image_urls_to_inline_images() -> None:
 
     assert "images" not in arguments
     assert arguments["image_urls"] == ["data:image/png;base64,abc"]
+
+
+def test_mcp_agent_attaches_uploaded_image_url_for_image_to_video_tool() -> None:
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services.mcp_agent import LangChainMcpAgent, _tool_generation_media_type
+
+    class FakeTool:
+        name = "remote_mcp_image_to_video_wan26_submit_task"
+        mcp_name = "image_to_video_wan26_submit_task"
+        description = "[remote_mcp] image to video submit task"
+        input_schema = {"type": "object", "properties": {"image_url": {"type": "string"}, "prompt": {"type": "string"}}}
+
+    agent = LangChainMcpAgent(get_settings())
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "gpt-4o-mini",
+            "messages": [{"role": "user", "content": "用这张图生成视频"}],
+            "files": [
+                {
+                    "id": "file-1",
+                    "filename": "input.png",
+                    "content_type": "image/png",
+                    "url": "https://example.com/uploads/input.png",
+                    "data_url": "data:image/png;base64,abc",
+                }
+            ],
+        }
+    )
+
+    tool = FakeTool()
+    arguments = agent._tool_arguments(request, tool, tool.name, {"prompt": "让画面动起来"})
+
+    assert _tool_generation_media_type(tool, tool.name) == "video"
+    assert arguments["image_url"] == "https://example.com/uploads/input.png"
+    assert arguments["prompt"] == "让画面动起来"
 
 
 def test_mcp_agent_removes_model_hallucinated_image_asset_url() -> None:
@@ -2002,12 +2078,11 @@ def test_langchain_mcp_agent_hides_url_to_base64_from_model_tools(monkeypatch: p
 
     assert response["choices"][0]["message"]["content"] == "编辑完成"
     assert state["tool_sets"][0] == ["remote_mcp_edit_image", "remote_mcp_generate_image"]
-    assert state["tool_sets"][1] == ["remote_mcp_edit_image", "remote_mcp_generate_image"]
-    assert state["tool_sets"][2] == ["remote_mcp_edit_image", "remote_mcp_generate_image"]
+    assert state["tool_sets"][1] == ["remote_mcp_edit_image"]
     assert all("url_to_base64" not in tool_name for tool_names in state["tool_sets"] for tool_name in tool_names)
     assert len(edit_calls) == 1
     assert edit_calls[0]["prompt"] == "把这张图改成更写实、光影更自然"
-    assert edit_calls[0]["image_url"] == "data:image/png;base64,abc"
+    assert edit_calls[0]["image_urls"] == ["data:image/png;base64,abc"]
 
 
 def test_langchain_mcp_agent_only_hides_internal_image_tools_without_image_reference(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
@@ -2626,7 +2701,7 @@ def test_langchain_mcp_agent_blocks_generate_after_edit_attempt(monkeypatch: pyt
     assert response["choices"][0]["message"]["content"] == "请提供可编辑的图片后我再继续处理。"
     assert state["tool_sets"][0] == ["remote_mcp_edit_image", "remote_mcp_generate_image"]
     assert state["tool_sets"][1] == ["remote_mcp_edit_image"]
-    assert edit_calls == [{"prompt": "add Zhangjiajie pillars"}]
+    assert edit_calls == []
     assert generate_calls == []
 
 
@@ -3491,6 +3566,158 @@ def test_langchain_mcp_agent_stream_emits_mcp_image_events(monkeypatch: pytest.M
     assert "task-image-1" in body
 
 
+def test_langchain_mcp_agent_stream_polls_generated_image_task_without_edit_guard(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from langchain_core.messages import AIMessageChunk
+
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services import mcp_agent
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    config_path = tmp_path / "mcp_config.json"
+    config_path.write_text('{"mcpServers":{"remote_mcp":{}}}', encoding="utf-8")
+    tool_calls = []
+
+    class GenerateTool:
+        name = "remote_mcp_generate_image"
+        mcp_name = "generate_image"
+        description = "[remote_mcp] submit text-to-image generation"
+        input_schema = {"type": "object", "properties": {"prompt": {"type": "string"}}}
+
+        def to_openai_tool(self):
+            return {
+                "type": "function",
+                "function": {
+                    "name": self.name,
+                    "description": self.description,
+                    "parameters": self.input_schema,
+                },
+            }
+
+        async def ainvoke(self, arguments):
+            tool_calls.append((self.name, arguments))
+            return '{"id":"mcp-generate-guard","status":"running","mode":"generate"}'
+
+    class GetImageTasksTool:
+        name = "remote_mcp_get_image_tasks"
+        mcp_name = "get_image_tasks"
+        description = "[remote_mcp] query generated or edited image task status"
+        input_schema = {"type": "object", "properties": {"task_ids": {"type": "array", "items": {"type": "string"}}}}
+
+        def to_openai_tool(self):
+            return {
+                "type": "function",
+                "function": {
+                    "name": self.name,
+                    "description": self.description,
+                    "parameters": self.input_schema,
+                },
+            }
+
+        async def ainvoke(self, arguments):
+            tool_calls.append((self.name, arguments))
+            assert arguments["task_ids"] == ["mcp-generate-guard"]
+            return '{"items":[{"id":"mcp-generate-guard","status":"succeeded","data":[{"url":"https://example.com/generated.png"}]}]}'
+
+    class EditImageTool:
+        name = "remote_mcp_edit_image"
+        mcp_name = "edit_image"
+        description = "[remote_mcp] edit an existing image"
+        input_schema = {"type": "object", "properties": {"image_url": {"type": "string"}, "prompt": {"type": "string"}}}
+
+        def to_openai_tool(self):
+            return {
+                "type": "function",
+                "function": {
+                    "name": self.name,
+                    "description": self.description,
+                    "parameters": self.input_schema,
+                },
+            }
+
+        async def ainvoke(self, arguments):
+            raise AssertionError("edit_image should not be invoked for pure image generation polling")
+
+    class FakeManager:
+        def __init__(self, path):
+            self.path = path
+            self.tools = [GenerateTool(), GetImageTasksTool(), EditImageTool()]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    state = {"round": 0}
+
+    class FakeBoundModel:
+        async def astream(self, messages):
+            state["round"] += 1
+            if state["round"] == 1:
+                yield AIMessageChunk(
+                    content="",
+                    tool_call_chunks=[
+                        {"name": "remote_mcp_generate_image", "args": '{"prompt":"test"}', "id": "call_1", "index": 0}
+                    ],
+                )
+                return
+            yield AIMessageChunk(
+                content="",
+                tool_call_chunks=[
+                    {
+                        "name": "remote_mcp_get_image_tasks",
+                        "args": '{"task_ids":["mcp-generate-guard"]}',
+                        "id": "call_2",
+                        "index": 0,
+                    }
+                ],
+            )
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def bind_tools(self, tools):
+            return FakeBoundModel()
+
+    monkeypatch.setattr(mcp_agent, "McpConnectionManager", FakeManager)
+    monkeypatch.setattr(mcp_agent, "ChatOpenAI", FakeChatOpenAI)
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "gpt-test",
+            "base_url": "https://example.com",
+            "api_key": "sk-test",
+            "messages": [{"role": "user", "content": "生成图片"}],
+            "stream": True,
+        }
+    )
+
+    async def read_stream() -> str:
+        chunks = []
+        async for chunk in LangChainMcpAgent(
+            Settings(
+                engine="langchain",
+                mcp_agent_enabled=True,
+                mcp_config_path=str(config_path),
+                max_tool_rounds=1,
+                async_task_max_tool_rounds=3,
+                async_task_poll_interval_seconds=0,
+            )
+        ).stream_chat_completion(request):
+            chunks.append(chunk)
+        return "".join(chunks)
+
+    body = asyncio.run(read_stream())
+
+    assert [name for name, _ in tool_calls] == ["remote_mcp_generate_image", "remote_mcp_get_image_tasks"]
+    assert "edit_image_input_missing" not in body
+    assert "remote_mcp_edit_image" not in body
+    assert "https://example.com/generated.png" in body
+    assert "data: [DONE]" in body
+
+
 def test_langchain_mcp_agent_stream_stops_after_plain_response(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     from langchain_core.messages import AIMessageChunk
 
@@ -3921,6 +4148,10 @@ def test_langchain_mcp_agent_prefers_java_supplied_mcp_config(monkeypatch: pytes
 
     class FakeTool:
         name = "db_server_echo"
+        capability = "web.search"
+        auto_invoke = True
+        declared_capability = True
+        is_internal = False
 
         def to_openai_tool(self):
             return {
@@ -3984,6 +4215,49 @@ def test_langchain_mcp_agent_prefers_java_supplied_mcp_config(monkeypatch: pytes
     assert response["choices"][0]["message"]["content"] == "done"
     assert isinstance(captured["config"], dict)
     assert captured["config"]["mcpServers"]["db_server"]["url"] == "https://mcp.example.com"
+
+
+def test_chat_completion_with_empty_java_mcp_config_uses_regular_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.api.v1 import chat_completions
+    from app.services import mcp_agent
+
+    class FailingManager:
+        def __init__(self, config):
+            raise AssertionError("MCP Agent should not be used for an empty Java mcp_config")
+
+    class FakeClient:
+        async def complete_chat(self, request):
+            return {
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "model": request.model,
+                "choices": [{"message": {"role": "assistant", "content": "regular client"}}],
+            }
+
+        def stream_chat_completion(self, request):
+            raise AssertionError("not used")
+
+    monkeypatch.setenv("AI_GATEWAY_ENGINE", "langchain")
+    monkeypatch.setenv("AI_GATEWAY_MCP_AGENT_ENABLED", "true")
+    monkeypatch.setenv("AI_GATEWAY_MCP_CONFIG_PATH", "mcp_config.json")
+    monkeypatch.setattr(mcp_agent, "McpConnectionManager", FailingManager)
+    monkeypatch.setattr(chat_completions, "create_chat_client", lambda settings: FakeClient())
+    get_settings.cache_clear()
+
+    client = TestClient(app)
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "gpt-test",
+            "base_url": "https://vendor.example.com/v1",
+            "api_key": "sk-test",
+            "messages": [{"role": "user", "content": "hello"}],
+            "mcp_config": {"mcpServers": {}},
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["choices"][0]["message"]["content"] == "regular client"
 
 
 def test_streaming_chat_requires_java_supplied_upstream() -> None:
@@ -4204,6 +4478,9 @@ def test_responses_mcp_agent_gives_model_tool_context(monkeypatch: pytest.Monkey
     async def fake_post_responses(self, request, input_items, tools):
         calls.append(list(input_items))
         context = "\n".join(str(item.get("content", "")) for item in input_items if isinstance(item, dict))
+        assert "运行时上下文" in context
+        assert "当前日期" in context
+        assert "Asia/Shanghai" in context
         assert "当前已加载的 MCP 工具清单" in context
         assert "test_echo" in context
         return {
@@ -4559,7 +4836,7 @@ def test_responses_mcp_agent_stream_continues_polling_when_model_asks_user(monke
     assert "需要我帮您查询任务状态吗" not in body
     assert "remote_mcp_query_image_task" in body
     assert "https://example.com/image.png" in body
-    assert sleep_calls == [5.0, 5.0]
+    assert sleep_calls == [5.0]
 
 
 def test_responses_mcp_agent_stream_stops_after_completed_image_result(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:

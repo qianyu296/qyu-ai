@@ -14,6 +14,7 @@ import { apiClient } from './client'
 type RawModelAdminListItem = Partial<ModelAdminListItem> & {
   base_model_id?: string | null
   upstream_id?: string | null
+  route_weight?: number | null
   is_active?: boolean
   active?: boolean
   updated_at?: number
@@ -23,6 +24,7 @@ type RawModelAdminListItem = Partial<ModelAdminListItem> & {
 type RawModelAdminDetail = Partial<ModelAdminDetail> & {
   base_model_id?: string | null
   upstream_id?: string | null
+  route_weight?: number | null
   profile_image_url?: string | null
   access_grants?: unknown[]
   is_active?: boolean
@@ -89,6 +91,7 @@ function normalizeModelAdminListItem(item: RawModelAdminListItem): ModelAdminLis
     baseModelId: item.baseModelId ?? item.base_model_id ?? null,
     provider: item.provider ?? 'openai',
     upstreamId: item.upstreamId ?? item.upstream_id ?? null,
+    routeWeight: item.routeWeight ?? item.route_weight ?? null,
     isActive: resolveActiveFlag(item),
     updatedAt: item.updatedAt ?? item.updated_at ?? 0,
     createdAt: item.createdAt ?? item.created_at ?? 0,
@@ -102,6 +105,7 @@ function normalizeModelAdminDetail(item: RawModelAdminDetail): ModelAdminDetail 
     name: item.name ?? item.id ?? '',
     provider: item.provider ?? 'openai',
     upstreamId: item.upstreamId ?? item.upstream_id ?? null,
+    routeWeight: item.routeWeight ?? item.route_weight ?? null,
     description: item.description ?? null,
     profileImageUrl: item.profileImageUrl ?? item.profile_image_url ?? null,
     meta: item.meta ?? {},

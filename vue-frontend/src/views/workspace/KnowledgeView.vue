@@ -5,6 +5,7 @@ import AppSelect from '@/components/common/AppSelect.vue'
 import KnowledgeGraph from '@/components/knowledge/KnowledgeGraph.vue'
 import { useDialog } from '@/composables/useDialog'
 import WorkspaceTopNav from '@/components/layout/WorkspaceTopNav.vue'
+import { useMembershipStore } from '@/stores/membership'
 import type {
   ApiError,
   FileRecord,
@@ -61,6 +62,7 @@ const retrievalDebugResult = ref<RetrievalDebugQueryResponse | null>(null)
 
 const { t } = useI18n()
 const { confirm } = useDialog()
+const membershipStore = useMembershipStore()
 
 const createForm = ref({
   name: '',
@@ -244,6 +246,28 @@ const selectedGraphNodeRelations = computed(() => {
 const manualRelationCount = computed(() => knowledgeRelations.value.length)
 
 const totalKnowledgeFiles = computed(() => Object.values(fileCounts.value).reduce((total, count) => total + count, 0))
+
+const knowledgeDocumentLimit = computed(() => membershipStore.benefits?.knowledgeDocumentLimit ?? -1)
+
+const canUseKnowledgeByMembership = computed(() => membershipStore.benefits?.knowledgeEnabled !== false)
+
+const knowledgeDocumentLimitReached = computed(() => (
+  knowledgeDocumentLimit.value >= 0 && totalKnowledgeFiles.value >= knowledgeDocumentLimit.value
+))
+
+function assertKnowledgeMembershipAccess(forNewDocument = false) {
+  if (!canUseKnowledgeByMembership.value) {
+    toast.error('当前会员暂未开放知识库功能')
+    return false
+  }
+
+  if (forNewDocument && knowledgeDocumentLimitReached.value) {
+    toast.error('当前会员知识库文档额度已用完')
+    return false
+  }
+
+  return true
+}
 
 const failedKnowledgeFiles = computed(() =>
   knowledgeFiles.value.filter((file) => ['embedding_failed', 'failed'].includes(getFileEffectiveStatus(file))).length
@@ -510,6 +534,10 @@ async function handleRunRetrievalDebug() {
 }
 
 async function handleCreateKnowledge() {
+  if (!assertKnowledgeMembershipAccess()) {
+    return
+  }
+
   isSaving.value = true
 
   try {
@@ -602,6 +630,10 @@ async function handleDeleteKnowledge() {
 
 async function attachFile(fileId: string) {
   if (!selectedKnowledge.value || !fileId) {
+    return
+  }
+
+  if (!assertKnowledgeMembershipAccess(true)) {
     return
   }
 
@@ -727,6 +759,10 @@ async function handleRetryKnowledgeFile(fileId: string) {
 async function handleUploadFiles(files: File[]) {
   if (!selectedKnowledge.value) {
     toast.error(t('knowledge.messages.selectKnowledgeFirst'))
+    return
+  }
+
+  if (!assertKnowledgeMembershipAccess(true)) {
     return
   }
 
@@ -1003,6 +1039,7 @@ watch(isDrawerOpen, (open) => {
 })
 
 onMounted(() => {
+  void membershipStore.loadMe().catch(() => undefined)
   void loadKnowledgeBases()
 })
 </script>
@@ -1038,7 +1075,9 @@ onMounted(() => {
 
           <button
             type="button"
-            class="inline-flex h-11 items-center justify-center gap-2 rounded-2xl bg-blue-600 px-4 text-sm font-medium text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-500 dark:bg-blue-500 dark:hover:bg-blue-400"
+            class="inline-flex h-11 items-center justify-center gap-2 rounded-2xl bg-blue-600 px-4 text-sm font-medium text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-blue-500 dark:hover:bg-blue-400"
+            :disabled="!canUseKnowledgeByMembership"
+            :title="canUseKnowledgeByMembership ? '' : '当前会员暂未开放知识库功能'"
             @click="showCreateForm = !showCreateForm"
           >
             <svg viewBox="0 0 20 20" fill="none" class="h-4 w-4" stroke="currentColor" stroke-width="1.9">
@@ -1093,7 +1132,7 @@ onMounted(() => {
           <button
             type="submit"
             class="rounded-2xl bg-blue-600 px-5 py-3 text-sm font-medium text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60"
-            :disabled="isSaving || !createForm.name.trim()"
+            :disabled="isSaving || !createForm.name.trim() || !canUseKnowledgeByMembership"
           >
             {{ isSaving ? t('knowledge.creating') : t('common.create') }}
           </button>
@@ -1712,7 +1751,7 @@ onMounted(() => {
                   type="file"
                   multiple
                   class="hidden"
-                  :disabled="isUploading"
+                  :disabled="isUploading || !canUseKnowledgeByMembership || knowledgeDocumentLimitReached"
                   @change="handleFileInputChange"
                 />
 
@@ -1741,7 +1780,7 @@ onMounted(() => {
                 <button
                   type="button"
                   class="rounded-2xl border border-gray-300 px-4 py-3 text-sm text-gray-700 hover:border-blue-500 hover:text-blue-600 disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-700 dark:text-gray-200 dark:hover:border-blue-400 dark:hover:text-blue-300"
-                  :disabled="!selectedFileId"
+                  :disabled="!selectedFileId || !canUseKnowledgeByMembership || knowledgeDocumentLimitReached"
                   @click="handleAttachSelectedFile"
                 >
                   {{ t('knowledge.addFile') }}

@@ -30,20 +30,26 @@ const accountMenuRef = useTemplateRef<HTMLDivElement>('accountMenuRef')
 const isAccountMenuOpen = ref(false)
 const isLoggingOut = ref(false)
 const isRail = computed(() => uiStore.sidebarCollapsed)
-const homePath = computed(() => authStore.canAccessAdmin ? '/admin/settings/general' : '/')
+const homePath = computed(() => authStore.canAccessAdmin ? '/admin/models' : '/')
 const displayName = computed(() => authStore.user?.name || authStore.user?.email || t('common.user'))
 
 const navItems = computed(() => {
   if (authStore.canAccessAdmin) {
     return [
+      { label: t('sidebar.modelMarket'), to: '/admin/models', icon: 'models' },
+      { label: t('sidebar.channels'), to: '/admin/channels', icon: 'channels' },
+      { label: t('sidebar.membership'), to: '/admin/membership', icon: 'membership' },
+      { label: t('sidebar.mcpManagement'), to: '/admin/mcp', icon: 'tools' },
       { label: t('sidebar.adminSettings'), to: '/admin/settings/general', icon: 'admin-settings' },
       { label: t('sidebar.users'), to: '/admin/users/overview', icon: 'users' },
     ]
   }
 
   const items = [
+    { label: t('sidebar.membership'), to: '/membership', icon: 'membership' },
     { label: t('sidebar.knowledge'), to: '/workspace/knowledge', icon: 'knowledge' },
     { label: t('sidebar.prompts'), to: '/workspace/prompts', icon: 'prompts' },
+    { label: t('sidebar.tools'), to: '/tools', icon: 'tools' },
   ]
 
   return items
@@ -455,6 +461,17 @@ watch(
             <path stroke-linecap="round" stroke-linejoin="round" d="M4.75 16.25 12 20l7.25-3.75" />
           </svg>
           <svg
+            v-else-if="item.icon === 'channels'"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            class="h-[18px] w-[18px] shrink-0"
+          >
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 7.5h12M6 16.5h12" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5h7.5A2.25 2.25 0 0 1 18 6.75v1.5a2.25 2.25 0 0 1-2.25 2.25h-7.5A2.25 2.25 0 0 1 6 8.25v-1.5A2.25 2.25 0 0 1 8.25 4.5ZM8.25 13.5h7.5A2.25 2.25 0 0 1 18 15.75v1.5a2.25 2.25 0 0 1-2.25 2.25h-7.5A2.25 2.25 0 0 1 6 17.25v-1.5A2.25 2.25 0 0 1 8.25 13.5Z" />
+          </svg>
+          <svg
             v-else-if="item.icon === 'knowledge'"
             viewBox="0 0 24 24"
             fill="none"
@@ -464,6 +481,17 @@ watch(
           >
             <path stroke-linecap="round" stroke-linejoin="round" d="M6.75 5.25h10.5A2.25 2.25 0 0 1 19.5 7.5v11.25L16.125 17.25 12 18.75l-4.125-1.5L4.5 18.75V7.5a2.25 2.25 0 0 1 2.25-2.25Z" />
             <path stroke-linecap="round" stroke-linejoin="round" d="M8.25 9.75h7.5M8.25 13.5h5.25" />
+          </svg>
+          <svg
+            v-else-if="item.icon === 'membership'"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            class="h-[18px] w-[18px] shrink-0"
+          >
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 3.75 18.75 7.5v4.75c0 4.25-2.7 7.25-6.75 8-4.05-.75-6.75-3.75-6.75-8V7.5L12 3.75Z" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="m8.75 12.25 2.25 2.25 4.5-5" />
           </svg>
           <svg
             v-else-if="item.icon === 'prompts'"

@@ -1,11 +1,22 @@
 import type { Model } from '@/types'
+import { modelApi } from '@/api/models'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
+
+const PUBLIC_MODELS_CACHE_KEY = 'qyu_public_models_cache'
+const PUBLIC_MODELS_CACHE_TTL = 60 * 1000
+
+interface PublicModelsCache {
+  savedAt: number
+  data: Model[]
+}
 
 export const useModelStore = defineStore('model', () => {
   const models = ref<Model[]>([])
   const baseModels = ref<Model[]>([])
   const isLoading = ref(false)
+  const loadedAt = ref(0)
+  let loadModelsRequest: Promise<Model[]> | null = null
 
   const activeModels = computed(() => models.value.filter((model) => model.is_active !== false && isChatCompletionModel(model)))
   const modelsByProvider = computed(() => {
@@ -22,6 +33,12 @@ export const useModelStore = defineStore('model', () => {
     return map
   })
   const defaultModel = computed(() => activeModels.value[0] ?? null)
+  const defaultAllowedModel = computed(() => (isAllowed?: (modelId: string) => boolean) => {
+    if (!isAllowed) {
+      return defaultModel.value
+    }
+    return activeModels.value.find((model) => isAllowed(model.id)) ?? null
+  })
 
   function normalizeModel(model: Model): Model {
     const info = model.info ?? undefined
@@ -74,6 +91,8 @@ export const useModelStore = defineStore('model', () => {
 
   function setModels(list: Model[]) {
     models.value = list.map(normalizeModel)
+    loadedAt.value = Date.now()
+    cacheModels(models.value)
   }
 
   function setBaseModels(list: Model[]) {
@@ -102,15 +121,82 @@ export const useModelStore = defineStore('model', () => {
     models.value = models.value.filter((model) => model.id !== id)
   }
 
+  function cacheModels(list: Model[]) {
+    try {
+      const payload: PublicModelsCache = {
+        savedAt: loadedAt.value || Date.now(),
+        data: list,
+      }
+      sessionStorage.setItem(PUBLIC_MODELS_CACHE_KEY, JSON.stringify(payload))
+    } catch {
+      // Session storage is only a startup acceleration; ignore quota/privacy failures.
+    }
+  }
+
+  function restoreCachedModels() {
+    if (models.value.length) {
+      return true
+    }
+
+    try {
+      const raw = sessionStorage.getItem(PUBLIC_MODELS_CACHE_KEY)
+      if (!raw) {
+        return false
+      }
+      const payload = JSON.parse(raw) as PublicModelsCache
+      if (!Array.isArray(payload.data) || Date.now() - payload.savedAt > PUBLIC_MODELS_CACHE_TTL) {
+        sessionStorage.removeItem(PUBLIC_MODELS_CACHE_KEY)
+        return false
+      }
+      models.value = payload.data.map(normalizeModel)
+      loadedAt.value = payload.savedAt
+      return true
+    } catch {
+      sessionStorage.removeItem(PUBLIC_MODELS_CACHE_KEY)
+      return false
+    }
+  }
+
+  async function loadModels(force = false) {
+    if (!force && restoreCachedModels()) {
+      return models.value
+    }
+
+    if (loadModelsRequest) {
+      return loadModelsRequest
+    }
+
+    isLoading.value = true
+    loadModelsRequest = modelApi.getModels()
+      .then((response) => {
+        setModels(response.data ?? [])
+        return models.value
+      })
+      .finally(() => {
+        isLoading.value = false
+        loadModelsRequest = null
+      })
+
+    return loadModelsRequest
+  }
+
+  async function refreshModels() {
+    return loadModels(true)
+  }
+
   return {
     models,
     baseModels,
     isLoading,
+    loadedAt,
     activeModels,
     modelsByProvider,
     defaultModel,
+    defaultAllowedModel,
     setModels,
     setBaseModels,
+    loadModels,
+    refreshModels,
     getModelById,
     addModel,
     updateModel,

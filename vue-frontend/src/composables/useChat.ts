@@ -1,10 +1,11 @@
 import { fileApi } from '@/api/files'
 import { chatApi, normalizeChatTitle } from '@/api/chats'
 import { getFileContentUrl } from '@/api/client'
-import { modelApi } from '@/api/models'
 import type { ApiError, Chat, ChatCompletionRequest, ChatCompressionEvent, ChatContextStatus, ChatFile, ChatHistory, ChatListItem, FileRecord, FlatMessage, MessageNode, Model, StreamDelta } from '@/types'
 import { useDialog } from '@/composables/useDialog'
+import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
+import { useMembershipStore } from '@/stores/membership'
 import { useModelStore } from '@/stores/model'
 import { usePromptLibrary } from '@/composables/usePromptLibrary'
 import { computed, ref, watch } from 'vue'
@@ -349,47 +350,71 @@ function toChatFile(file: FileRecord): ChatFile {
   }
 }
 
-function isMcpImageEvent(delta: StreamDelta) {
-  return (delta.type === 'mcp_tool_start' || delta.type === 'mcp_tool_result') && delta.category === 'image'
+function isMcpGenerationEvent(delta: StreamDelta) {
+  return (delta.type === 'mcp_tool_start' || delta.type === 'mcp_tool_result')
+    && ['image', 'audio', 'video'].includes(String(delta.media_type || delta.mediaType || delta.category || '').toLowerCase())
 }
 
 function isMcpToolEvent(delta: StreamDelta) {
   return (delta.type === 'mcp_tool_start' || delta.type === 'mcp_tool_result') && delta.category === 'tool'
 }
 
-function hasImageReference(value: unknown): boolean {
+function mcpEventMediaType(delta: StreamDelta) {
+  const mediaType = String(delta.media_type || delta.mediaType || delta.category || 'image').toLowerCase()
+  return ['image', 'audio', 'video'].includes(mediaType) ? mediaType : 'image'
+}
+
+function hasMediaReference(value: unknown, mediaType: string, path: string[] = []): boolean {
   if (typeof value === 'string') {
-    return value.startsWith('http://') || value.startsWith('https://') || value.startsWith('data:image/')
+    const trimmed = value.trim()
+    if (mediaType === 'image') {
+      return trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('data:image/')
+    }
+    if (trimmed.startsWith(`data:${mediaType}/`)) {
+      return true
+    }
+    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+      return false
+    }
+    const keyHint = path[path.length - 1]?.toLowerCase() ?? ''
+    if (mediaType === 'video') {
+      return keyHint.includes('video') || /\.(mp4|webm|mov|m4v|avi|mkv)([?#].*)?$/i.test(trimmed)
+    }
+    if (mediaType === 'audio') {
+      return keyHint.includes('audio') || keyHint.includes('voice') || /\.(mp3|wav|m4a|aac|ogg|flac)([?#].*)?$/i.test(trimmed)
+    }
+    return false
   }
   if (Array.isArray(value)) {
-    return value.some((item) => hasImageReference(item))
+    return value.some((item, index) => hasMediaReference(item, mediaType, [...path, String(index)]))
   }
   if (value && typeof value === 'object') {
-    return Object.values(value as Record<string, unknown>).some((item) => hasImageReference(item))
+    return Object.entries(value as Record<string, unknown>).some(([key, item]) => hasMediaReference(item, mediaType, [...path, key]))
   }
   return false
 }
 
-function hasTerminalImageStatus(value: unknown): boolean {
+function hasTerminalGenerationStatus(value: unknown): boolean {
   if (value === null || value === undefined || typeof value !== 'object') {
     return false
   }
   if (Array.isArray(value)) {
-    return value.some((item) => hasTerminalImageStatus(item))
+    return value.some((item) => hasTerminalGenerationStatus(item))
   }
 
   const record = value as Record<string, unknown>
-  const status = typeof record.status === 'string' ? record.status.trim().toLowerCase() : ''
+  const rawStatus = record.status ?? record.task_status ?? record.taskStatus ?? record.state ?? record.task_state ?? record.taskState
+  const status = typeof rawStatus === 'string' ? rawStatus.trim().toLowerCase() : ''
   if (['failed', 'failure', 'error', 'errored', 'cancelled', 'canceled', 'rejected'].includes(status)) {
     return false
   }
   if (['completed', 'complete', 'done', 'finished', 'success', 'succeeded', 'generated'].includes(status)) {
     return true
   }
-  return Object.values(record).some((item) => hasTerminalImageStatus(item))
+  return Object.values(record).some((item) => hasTerminalGenerationStatus(item))
 }
 
-function hasPendingImageTask(value: unknown): boolean {
+function hasPendingGenerationTask(value: unknown, mediaType = 'image'): boolean {
   if (value === null || value === undefined) {
     return false
   }
@@ -397,7 +422,7 @@ function hasPendingImageTask(value: unknown): boolean {
     return false
   }
   if (Array.isArray(value)) {
-    return value.some((item) => hasPendingImageTask(item))
+    return value.some((item) => hasPendingGenerationTask(item, mediaType))
   }
   if (typeof value !== 'object') {
     return false
@@ -407,15 +432,22 @@ function hasPendingImageTask(value: unknown): boolean {
   const hasTaskId = ['id', 'task_id', 'taskId', 'job_id', 'jobId', 'request_id', 'requestId'].some((key) => (
     typeof record[key] === 'string' || typeof record[key] === 'number'
   ))
-  const hasImageUrl = hasImageReference(record)
-  if (hasTaskId && !hasImageUrl) {
-    const status = typeof record.status === 'string' ? record.status.trim().toLowerCase() : ''
-    return !['completed', 'complete', 'done', 'finished', 'success', 'succeeded', 'generated', 'failed', 'failure', 'error', 'errored', 'cancelled', 'canceled', 'rejected'].includes(status)
+  const rawStatus = record.status ?? record.task_status ?? record.taskStatus ?? record.state ?? record.task_state ?? record.taskState
+  const status = typeof rawStatus === 'string' ? rawStatus.trim().toLowerCase() : ''
+  if (hasTaskId) {
+    if (['pending', 'running', 'processing', 'queued', 'submitted', 'created', 'in_progress', 'in-progress', 'waiting'].includes(status)) {
+      return true
+    }
+    if (['completed', 'complete', 'done', 'finished', 'success', 'succeeded', 'generated', 'failed', 'failure', 'error', 'errored', 'cancelled', 'canceled', 'rejected'].includes(status)) {
+      return false
+    }
+    return !hasMediaReference(record, mediaType)
   }
-  return Object.values(record).some((item) => hasPendingImageTask(item))
+  return Object.values(record).some((item) => hasPendingGenerationTask(item, mediaType))
 }
 
-function normalizeMcpImageStatus(delta: StreamDelta): McpImageGenerationEvent['status'] {
+function normalizeMcpGenerationStatus(delta: StreamDelta): McpImageGenerationEvent['status'] {
+  const mediaType = mcpEventMediaType(delta)
   if (delta.type === 'mcp_tool_start') {
     return 'generating'
   }
@@ -425,10 +457,10 @@ function normalizeMcpImageStatus(delta: StreamDelta): McpImageGenerationEvent['s
   if (delta.status === 'unavailable') {
     return 'unavailable'
   }
-  if (delta.status === 'pending' || hasPendingImageTask(delta.result)) {
+  if (delta.status === 'pending' || hasPendingGenerationTask(delta.result, mediaType)) {
     return 'pending'
   }
-  if (hasImageReference(delta.result) || delta.completed === true || hasTerminalImageStatus(delta.result)) {
+  if (hasMediaReference(delta.result, mediaType) || delta.completed === true || hasTerminalGenerationStatus(delta.result)) {
     return 'done'
   }
   return 'pending'
@@ -436,13 +468,15 @@ function normalizeMcpImageStatus(delta: StreamDelta): McpImageGenerationEvent['s
 
 export function useChat() {
   const chatStore = useChatStore()
+  const authStore = useAuthStore()
   const modelStore = useModelStore()
+  const membershipStore = useMembershipStore()
   const { getPromptByCommand } = usePromptLibrary()
   const { startStream, stopStream, isStreaming } = useSSE()
   const { prompt } = useDialog()
 
   const flatMessages = ref<FlatMessage[]>([])
-  const selectedModel = ref<Model | null>(modelStore.defaultModel)
+  const selectedModel = ref<Model | null>(null)
   const isLoading = ref(false)
   const isGenerating = ref(false)
   const isUploadingFiles = ref(false)
@@ -478,21 +512,67 @@ export function useChat() {
     }
   )
 
+  watch(
+    () => [
+      modelStore.activeModels.map((model) => model.id).join('|'),
+      membershipStore.isMeResolved,
+      membershipStore.allowedModelIds.map((id) => id.trim().toLowerCase()).join('|'),
+      chatStore.currentChat?.id ?? '',
+    ],
+    () => {
+      const chat = chatStore.currentChat
+      if (chat) {
+        syncSelectedModel(chat)
+        return
+      }
+
+      selectedModel.value = resolveDefaultUsableModel()
+    },
+    { immediate: true }
+  )
+
   async function ensureModelsLoaded() {
     try {
-      modelStore.isLoading = true
-      const response = await modelApi.getModels()
-      modelStore.setModels(response.data ?? [])
+      await modelStore.loadModels()
     } catch {
-      modelStore.setModels([])
+      if (!modelStore.models.length) {
+        modelStore.setModels([])
+      }
     } finally {
       modelStore.isLoading = false
     }
   }
 
+  async function ensureMembershipLoaded() {
+    if (!authStore.isAuthenticated || authStore.canAccessAdmin || membershipStore.isMeResolved) {
+      return
+    }
+
+    await membershipStore.loadMe().catch(() => undefined)
+  }
+
+  function resolveDefaultUsableModel() {
+    if (!membershipStore.isMeResolved) {
+      return null
+    }
+
+    return modelStore.defaultAllowedModel(membershipStore.isModelAllowed) ?? modelStore.defaultModel
+  }
+
+  function resolveUsableModel(model: Model | null | undefined) {
+    if (model && (authStore.canAccessAdmin || membershipStore.isModelAllowed(model.id))) {
+      return model
+    }
+    return resolveDefaultUsableModel()
+  }
+
   function syncSelectedModel(chat: Chat) {
     const preferredModelId = chat.models[0] ?? flatMessages.value.findLast((message) => !!message.model)?.model ?? null
-    selectedModel.value = preferredModelId ? modelStore.getModelById(preferredModelId) ?? selectedModel.value : modelStore.defaultModel
+    const preferredModel = preferredModelId ? modelStore.getModelById(preferredModelId) : null
+    selectedModel.value = resolveUsableModel(preferredModel ?? selectedModel.value)
+    if (selectedModel.value) {
+      chat.models = [selectedModel.value.id]
+    }
     syncChatModelParams(chat, selectedModel.value)
   }
 
@@ -617,8 +697,11 @@ export function useChat() {
     nextMessagesBefore.value = null
 
     try {
-      await ensureModelsLoaded()
-      const chat = await chatApi.get(chatId)
+      const [chat] = await Promise.all([
+        chatApi.get(chatId),
+        ensureModelsLoaded(),
+        ensureMembershipLoaded(),
+      ])
       const history = Object.keys(chat.history?.messages ?? {}).length
         ? cloneHistory(chat.history)
         : buildHistoryFromFlatMessages(chat.messages)
@@ -745,28 +828,6 @@ export function useChat() {
     }
 
     return payload
-  }
-
-  function collectGeneratedImageFilesBefore(leafId: string) {
-    const chat = chatStore.currentChat
-    if (!chat) {
-      return []
-    }
-
-    const files: ChatFile[] = []
-    const branchIds = getBranchIdsFromLeaf(chat.history, leafId)
-    for (const messageId of branchIds) {
-      const message = chat.history.messages[messageId]
-      if (!message?.files?.length) {
-        continue
-      }
-      for (const file of message.files) {
-        if (file.content_type?.toLowerCase().startsWith('image/') && !files.some((item) => item.id === file.id)) {
-          files.push({ ...file })
-        }
-      }
-    }
-    return files
   }
 
   function createAssistantMessage(parentId: string) {
@@ -1051,10 +1112,7 @@ export function useChat() {
     if (!userMessage || !assistantMessage) {
       return
     }
-    const requestFiles = [
-      ...(userMessage.files ?? []),
-      ...collectGeneratedImageFilesBefore(userMessageId),
-    ].filter((file, index, files) => files.findIndex((item) => item.id === file.id) === index)
+    const requestFiles = [...(userMessage.files ?? [])]
 
     const request: ChatCompletionRequest = {
       stream: true,
@@ -1100,7 +1158,7 @@ export function useChat() {
       const response = await chatApi.sendMessage(request, requestController.value.signal)
       await startStream(response, {
         onDelta(delta) {
-          if (isMcpImageEvent(delta)) {
+          if (isMcpGenerationEvent(delta)) {
             const previousInfo = assistantMessage.info ?? {}
             if (delta.clear_card) {
               const { mcp_image_generation: _removed, ...nextInfo } = previousInfo
@@ -1118,7 +1176,9 @@ export function useChat() {
             assistantMessage.info = {
               ...previousInfo,
               mcp_image_generation: {
-                status: normalizeMcpImageStatus(delta),
+                status: normalizeMcpGenerationStatus(delta),
+                category: delta.category,
+                media_type: delta.media_type ?? delta.mediaType ?? delta.category,
                 message: delta.error_message ?? delta.message,
                 serverId: delta.server_id,
                 serverName: delta.server_name,
@@ -1126,8 +1186,10 @@ export function useChat() {
                 pollingToolName: delta.polling_tool_name,
                 arguments: delta.arguments,
                 result: delta.result,
+                task_ids: delta.task_ids,
+                taskIds: delta.taskIds,
                 pollCount: delta.poll_count && delta.poll_count > 0 ? delta.poll_count : undefined,
-                taskPending: delta.type === 'mcp_tool_result' && hasPendingImageTask(delta.result),
+                taskPending: delta.type === 'mcp_tool_result' && hasPendingGenerationTask(delta.result, mcpEventMediaType(delta)),
                 completed: delta.completed,
                 failed: delta.failed,
                 timedOut: delta.timed_out,
@@ -1257,6 +1319,12 @@ export function useChat() {
   async function sendMessage(content: string, promptCommand?: string) {
     const chat = chatStore.currentChat
     if (!chat || isGenerating.value || !selectedModel.value) {
+      return
+    }
+
+    await membershipStore.loadMe().catch(() => undefined)
+    if (!membershipStore.isModelAllowed(selectedModel.value.id)) {
+      streamError.value = '当前会员不可使用该模型，请切换到会员权益内的模型。'
       return
     }
 

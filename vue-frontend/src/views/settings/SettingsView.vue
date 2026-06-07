@@ -31,7 +31,6 @@ const settingsTabs: SettingsTab[] = [
   { id: 'general', label: 'General', keywords: ['theme', 'language', 'notifications', 'system'], implemented: true },
   { id: 'interface', label: 'Interface', keywords: ['chat', 'bubble', 'title', 'widescreen', 'ui'], implemented: true },
   { id: 'connections', label: 'Connections', keywords: ['connections', 'models', 'apis'], implemented: false },
-  { id: 'tools', label: 'Integrations', keywords: ['integrations', 'tools', 'terminal'], implemented: false },
   { id: 'webhooks', label: 'Webhooks', keywords: ['webhook', 'notifications', 'automation'], implemented: false },
   { id: 'personalization', label: 'Personalization', keywords: ['memory', 'follow-up', 'suggestions'], implemented: true },
   { id: 'audio', label: 'Audio', keywords: ['speech', 'tts', 'stt', 'voice'], implemented: true },
@@ -611,9 +610,6 @@ onMounted(() => {
                 <svg v-else-if="tab.id === 'connections'" viewBox="0 0 24 24" fill="none" class="h-[18px] w-[18px]" stroke="currentColor" stroke-width="1.8">
                   <path d="M10.5 13.5 13.5 10.5m-5.25 6.75 1.5 1.5a3 3 0 0 0 4.243 0l4.257-4.257a3 3 0 0 0 0-4.243l-1.5-1.5m-9 0-1.5-1.5a3 3 0 0 0-4.243 0L3.75 10.5a3 3 0 0 0 0 4.243l1.5 1.5" stroke-linecap="round" stroke-linejoin="round" />
                 </svg>
-                <svg v-else-if="tab.id === 'tools'" viewBox="0 0 24 24" fill="none" class="h-[18px] w-[18px]" stroke="currentColor" stroke-width="1.8">
-                  <path d="M14.25 6.75 17.25 3.75M15.75 3.75h1.5v1.5M6.75 20.25l-3-3 6.75-6.75 3 3-6.75 6.75ZM13.5 7.5l3 3" stroke-linecap="round" stroke-linejoin="round" />
-                </svg>
                 <svg v-else-if="tab.id === 'personalization'" viewBox="0 0 24 24" fill="none" class="h-[18px] w-[18px]" stroke="currentColor" stroke-width="1.8">
                   <path d="M12 12a3.75 3.75 0 1 0 0-7.5 3.75 3.75 0 0 0 0 7.5ZM5.25 19.5a6.75 6.75 0 0 1 13.5 0" stroke-linecap="round" stroke-linejoin="round" />
                 </svg>
@@ -1144,14 +1140,6 @@ onMounted(() => {
                     {{ t('settings.placeholder.goToModels') }}
                   </button>
 
-                  <button
-                    v-else-if="activeTab.id === 'tools' && authStore.canAccessAdmin"
-                    type="button"
-                    class="w-fit rounded-xl border border-gray-200 px-4 py-2 text-sm transition hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800"
-                    @click="pushWithCurrentRedirect('/admin/settings/general')"
-                  >
-                    {{ t('settings.placeholder.goToAdminSettings') }}
-                  </button>
                 </div>
 
                 <div class="pt-5">

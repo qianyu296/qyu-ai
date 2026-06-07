@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { getModelAvatarUrl } from '@/api/client'
+import { getFileContentUrl, getModelAvatarUrl } from '@/api/client'
 import ImageCanvasViewer from '@/components/common/ImageCanvasViewer.vue'
 import MarkdownRenderer from '@/components/common/MarkdownRenderer.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
-import type { FlatMessage, KnowledgeContextEvent, KnowledgeContextSource, McpImageGenerationEvent } from '@/types'
+import type { ChatFile, FlatMessage, KnowledgeContextEvent, KnowledgeContextSource, McpImageGenerationEvent } from '@/types'
 import { computed, nextTick, ref } from 'vue'
 import { toast } from 'vue-sonner'
 
@@ -29,11 +29,15 @@ const canvasImage = ref<{ src: string, alt?: string } | null>(null)
 const isEditing = ref(false)
 const editDraft = ref('')
 const editTextarea = ref<HTMLTextAreaElement | null>(null)
+const failedAttachmentImageIds = ref<Set<string>>(new Set())
 
 interface ImageRefCandidate {
   url: string
   score: number
 }
+
+type McpGenerationMediaType = 'image' | 'audio' | 'video' | 'content'
+type McpRenderableMediaType = 'image' | 'audio' | 'video'
 
 const assistantAvatar = computed(() => {
   return props.message.model ? getModelAvatarUrl(props.message.model) : null
@@ -89,7 +93,24 @@ const mcpToolCall = computed(() => {
   }
   return value as { status?: string; message?: string; toolName?: string; result?: unknown; completed?: boolean; failed?: boolean; error_message?: string }
 })
+const mcpGenerationMediaType = computed<McpGenerationMediaType>(() => {
+  const state = mcpImageGeneration.value
+  const mediaType = String(state?.media_type || state?.mediaType || state?.category || 'image').toLowerCase()
+  return ['image', 'audio', 'video'].includes(mediaType) ? mediaType as McpGenerationMediaType : 'content'
+})
+const mcpGenerationLabel = computed(() => {
+  const labels: Record<McpGenerationMediaType, string> = {
+    image: '图片',
+    audio: '音频',
+    video: '视频',
+    content: '内容',
+  }
+  return labels[mcpGenerationMediaType.value]
+})
 const allMcpImageRefs = computed(() => {
+  if (mcpGenerationMediaType.value !== 'image') {
+    return []
+  }
   const candidates: ImageRefCandidate[] = []
   collectImageRefs(mcpImageGeneration.value?.result, candidates)
   return candidates
@@ -98,7 +119,26 @@ const allMcpImageRefs = computed(() => {
     .filter((url, index, urls) => urls.indexOf(url) === index)
 })
 const mcpImageRefs = computed(() => {
-  return allMcpImageRefs.value.slice(0, 1)
+  return allMcpImageRefs.value
+})
+const allMcpMediaRefs = computed(() => {
+  const mediaType = mcpGenerationMediaType.value
+  if (mediaType === 'image') {
+    return allMcpImageRefs.value
+  }
+  if (mediaType !== 'audio' && mediaType !== 'video') {
+    return []
+  }
+
+  const candidates: ImageRefCandidate[] = []
+  collectMediaRefs(mcpImageGeneration.value?.result, mediaType, candidates)
+  return candidates
+    .sort((left, right) => left.score - right.score)
+    .map((candidate) => candidate.url)
+    .filter((url, index, urls) => urls.indexOf(url) === index)
+})
+const mcpMediaRefs = computed(() => {
+  return allMcpMediaRefs.value.slice(0, 1)
 })
 const displayContent = computed(() => {
   return removeDuplicateMcpImages(props.message.content, allMcpImageRefs.value)
@@ -128,18 +168,55 @@ const isMcpImageFailed = computed(() => {
     || state?.timedOut === true
 })
 const hasMcpImageResult = computed(() => mcpImageRefs.value.length > 0)
+const hasMultipleMcpImageResults = computed(() => mcpImageRefs.value.length > 1)
+const hasMcpMediaResult = computed(() => mcpMediaRefs.value.length > 0)
+const mcpGenerationTaskIds = computed(() => {
+  const state = mcpImageGeneration.value
+  const explicitIds = normalizeTaskIds(state?.task_ids ?? state?.taskIds)
+  if (explicitIds.length) {
+    return explicitIds
+  }
+  const fallbackIds: string[] = []
+  collectTaskIds(state?.result, fallbackIds)
+  return fallbackIds
+})
 const mcpImageStageText = computed(() => {
   if (isMcpImageFailed.value) {
-    return mcpImageGeneration.value?.error_message || mcpImageGeneration.value?.message || '图片处理失败，请重新发送'
+    return mcpImageGeneration.value?.error_message || mcpImageGeneration.value?.message || `${mcpGenerationLabel.value}处理失败，请重新发送`
   }
-  const prompts = [
-    '图片正在生成中...',
-    '正在生成图片的路上...',
-    '正在铺开画面细节...',
-    '正在整理视觉层次...',
-    '正在等待图像结果...',
-    '马上就能看到图片了...',
-  ]
+  if (mcpImageGeneration.value?.status === 'done' || mcpImageGeneration.value?.completed === true) {
+    return mcpImageGeneration.value?.message || `${mcpGenerationLabel.value}生成完成`
+  }
+  const promptGroups: Record<string, string[]> = {
+    image: [
+      '图片正在生成中...',
+      '正在生成图片的路上...',
+      '正在铺开画面细节...',
+      '正在整理视觉层次...',
+      '正在等待图像结果...',
+      '马上就能看到图片了...',
+    ],
+    audio: [
+      '音频正在生成中...',
+      '正在合成声音细节...',
+      '正在整理音频片段...',
+      '正在等待音频结果...',
+      '马上就能听到音频了...',
+    ],
+    video: [
+      '视频正在生成中...',
+      '正在生成视频画面...',
+      '正在整理镜头节奏...',
+      '正在等待视频结果...',
+      '马上就能看到视频了...',
+    ],
+    content: [
+      '内容正在生成中...',
+      '正在处理生成任务...',
+      '正在等待生成结果...',
+    ],
+  }
+  const prompts = promptGroups[mcpGenerationMediaType.value] ?? promptGroups.content
   const pollCount = mcpImageGeneration.value?.pollCount ?? mcpImageGeneration.value?.poll_count ?? 0
   return prompts[Math.abs(Number(pollCount) || 0) % prompts.length]
 })
@@ -167,6 +244,30 @@ function formatScore(score: number | null) {
     return '-'
   }
   return score.toFixed(3)
+}
+
+function isImageFile(file: ChatFile) {
+  const contentType = file.content_type?.toLowerCase() ?? ''
+  if (contentType.startsWith('image/')) {
+    return true
+  }
+  return /\.(png|jpe?g|gif|webp|bmp|svg|avif)([?#].*)?$/i.test(file.filename)
+}
+
+function getAttachmentImageUrl(file: ChatFile) {
+  return file.url || getFileContentUrl(file.id)
+}
+
+function isAttachmentImageVisible(file: ChatFile) {
+  return isImageFile(file) && !failedAttachmentImageIds.value.has(file.id)
+}
+
+function handleAttachmentImageError(file: ChatFile) {
+  failedAttachmentImageIds.value = new Set([...failedAttachmentImageIds.value, file.id])
+}
+
+function openAttachmentImage(file: ChatFile) {
+  openImageCanvas(getAttachmentImageUrl(file), file.filename)
 }
 
 function collectImageRefs(value: unknown, refs: ImageRefCandidate[], path: string[] = []) {
@@ -219,6 +320,112 @@ function scoreImageRef(url: string, path: string[]) {
     score -= 2
   }
   return score
+}
+
+function collectMediaRefs(value: unknown, mediaType: McpRenderableMediaType, refs: ImageRefCandidate[], path: string[] = []) {
+  if (!value || refs.length >= 8) {
+    return
+  }
+
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (isMediaRef(trimmed, mediaType)) {
+      refs.push({ url: trimmed, score: scoreMediaRef(trimmed, mediaType, path) })
+    }
+    return
+  }
+
+  if (Array.isArray(value)) {
+    for (const [index, item] of value.entries()) {
+      collectMediaRefs(item, mediaType, refs, [...path, String(index)])
+    }
+    return
+  }
+
+  if (typeof value !== 'object') {
+    return
+  }
+
+  const record = value as Record<string, unknown>
+  if (record.type === mediaType && typeof record.data === 'string') {
+    const defaultMimeType = mediaType === 'video' ? 'video/mp4' : mediaType === 'audio' ? 'audio/mpeg' : 'image/png'
+    const mimeType = typeof record.mimeType === 'string' ? record.mimeType : defaultMimeType
+    const dataRef = record.data.startsWith(`data:${mediaType}/`) ? record.data : `data:${mimeType};base64,${record.data}`
+    refs.push({ url: dataRef, score: scoreMediaRef(dataRef, mediaType, path) })
+    return
+  }
+
+  for (const [key, item] of Object.entries(record)) {
+    collectMediaRefs(item, mediaType, refs, [...path, key])
+  }
+}
+
+function isMediaRef(url: string, mediaType: McpRenderableMediaType) {
+  if (mediaType === 'image') {
+    return url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:image/')
+  }
+  if (url.startsWith(`data:${mediaType}/`)) {
+    return true
+  }
+  if (!url.startsWith('http://') && !url.startsWith('https://')) {
+    return false
+  }
+  const cleanUrl = url.split(/[?#]/, 1)[0].toLowerCase()
+  const extensions = mediaType === 'video'
+    ? ['.mp4', '.webm', '.mov', '.m4v', '.avi', '.mkv']
+    : ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac']
+  return extensions.some((extension) => cleanUrl.endsWith(extension))
+}
+
+function scoreMediaRef(url: string, mediaType: McpRenderableMediaType, path: string[]) {
+  const text = `${path.join(' ')} ${url}`.toLowerCase()
+  let score = 10
+  if (text.includes('thumbnail') || text.includes('thumb') || text.includes('preview') || text.includes('cover')) {
+    score += mediaType === 'image' ? 20 : 8
+  }
+  if (text.includes(`${mediaType}_url`) || text.includes(`${mediaType}url`) || text.includes('output') || text.includes('result') || text.includes('url')) {
+    score -= 6
+  }
+  if (url.startsWith(`data:${mediaType}/`)) {
+    score -= 2
+  }
+  return score
+}
+
+function normalizeTaskIds(value: unknown) {
+  if (!Array.isArray(value)) {
+    return []
+  }
+  return value
+    .map((item) => String(item ?? '').trim())
+    .filter((item, index, items) => item.length > 0 && items.indexOf(item) === index)
+    .slice(0, 4)
+}
+
+function collectTaskIds(value: unknown, ids: string[]) {
+  if (!value || ids.length >= 4) {
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectTaskIds(item, ids)
+    }
+    return
+  }
+  if (typeof value !== 'object') {
+    return
+  }
+
+  const record = value as Record<string, unknown>
+  for (const key of ['task_id', 'taskId', 'job_id', 'jobId', 'id']) {
+    const taskId = record[key]
+    if ((typeof taskId === 'string' || typeof taskId === 'number') && !ids.includes(String(taskId))) {
+      ids.push(String(taskId))
+    }
+  }
+  for (const item of Object.values(record)) {
+    collectTaskIds(item, ids)
+  }
 }
 
 function removeDuplicateMcpImages(content: string, imageRefs: string[]) {
@@ -333,9 +540,25 @@ function closeImageCanvas() {
             v-if="message.files?.length"
             class="mb-2 flex flex-wrap justify-end gap-2 text-xs text-gray-500 dark:text-gray-400"
           >
+            <button
+              v-for="file in message.files.filter(isAttachmentImageVisible)"
+              :key="`image-${file.id}`"
+              type="button"
+              class="attachment-thumb attachment-thumb--user"
+              :title="file.filename"
+              @click="openAttachmentImage(file)"
+            >
+              <img
+                :src="getAttachmentImageUrl(file)"
+                :alt="file.filename"
+                class="attachment-thumb__image"
+                loading="lazy"
+                @error="handleAttachmentImageError(file)"
+              />
+            </button>
             <span
-              v-for="file in message.files"
-              :key="file.id"
+              v-for="file in message.files.filter((item) => !isAttachmentImageVisible(item))"
+              :key="`file-${file.id}`"
               class="rounded-full bg-white px-3 py-1 ring-1 ring-gray-200 dark:bg-gray-900 dark:ring-gray-700"
             >
               {{ file.filename }}
@@ -463,9 +686,25 @@ function closeImageCanvas() {
         v-if="message.files?.length"
         class="mb-2 flex flex-wrap gap-2 text-xs text-gray-500 dark:text-gray-400"
       >
+        <button
+          v-for="file in message.files.filter(isAttachmentImageVisible)"
+          :key="`image-${file.id}`"
+          type="button"
+          class="attachment-thumb"
+          :title="file.filename"
+          @click="openAttachmentImage(file)"
+        >
+          <img
+            :src="getAttachmentImageUrl(file)"
+            :alt="file.filename"
+            class="attachment-thumb__image"
+            loading="lazy"
+            @error="handleAttachmentImageError(file)"
+          />
+        </button>
         <span
-          v-for="file in message.files"
-          :key="file.id"
+          v-for="file in message.files.filter((item) => !isAttachmentImageVisible(item))"
+          :key="`file-${file.id}`"
           class="rounded-full bg-gray-100 px-3 py-1 ring-1 ring-gray-200 dark:bg-gray-800 dark:ring-gray-700"
         >
           {{ file.filename }}
@@ -495,16 +734,19 @@ function closeImageCanvas() {
           v-if="showMcpImageCard"
           role="status"
           aria-live="polite"
-          class="mcp-image-card mb-3 max-w-[26rem] overflow-hidden rounded-lg border border-gray-200 bg-white text-sm text-gray-800 shadow-sm shadow-gray-950/5 dark:border-gray-800 dark:bg-gray-950/70 dark:text-gray-100"
+          class="mcp-image-card mb-3 text-sm text-gray-800 dark:text-gray-100"
           :class="{
             'mcp-image-card--active': isMcpImageGenerating || isMcpImagePending,
             'mcp-image-card--error': isMcpImageFailed,
+            'mcp-image-card--result': hasMcpMediaResult,
+            'mcp-image-card--multi-result': hasMultipleMcpImageResults,
+            'max-w-[26rem] overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm shadow-gray-950/5 dark:border-gray-800 dark:bg-gray-950/70': !hasMcpMediaResult,
           }"
         >
           <button
-            v-if="hasMcpImageResult"
+            v-if="hasMcpImageResult && !hasMultipleMcpImageResults"
             type="button"
-            class="group/image mcp-image-stage mcp-image-stage--result block w-full overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
+            class="group/image mcp-image-stage mcp-image-stage--result block overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
             @click="openImageCanvas(mcpImageRefs[0], 'MCP 生成图片')"
           >
             <img :src="mcpImageRefs[0]" alt="MCP 生成图片" class="mcp-image-output" loading="lazy" />
@@ -512,6 +754,48 @@ function closeImageCanvas() {
               打开画布
             </span>
           </button>
+
+          <div
+            v-else-if="hasMultipleMcpImageResults"
+            class="mcp-image-grid"
+          >
+            <button
+              v-for="(imageRef, imageIndex) in mcpImageRefs"
+              :key="imageRef"
+              type="button"
+              class="group/image mcp-image-tile"
+              @click="openImageCanvas(imageRef, `MCP 生成图片 ${imageIndex + 1}`)"
+            >
+              <img :src="imageRef" :alt="`MCP 生成图片 ${imageIndex + 1}`" class="mcp-image-tile-output" loading="lazy" />
+              <span class="mcp-image-index">
+                {{ imageIndex + 1 }}/{{ mcpImageRefs.length }}
+              </span>
+              <span class="mcp-image-open-hint">
+                打开画布
+              </span>
+            </button>
+          </div>
+
+          <video
+            v-else-if="mcpGenerationMediaType === 'video' && hasMcpMediaResult"
+            :src="mcpMediaRefs[0]"
+            class="mcp-media-output mcp-media-output--video"
+            controls
+            playsinline
+            preload="metadata"
+          ></video>
+
+          <div
+            v-else-if="mcpGenerationMediaType === 'audio' && hasMcpMediaResult"
+            class="mcp-audio-shell"
+          >
+            <audio
+              :src="mcpMediaRefs[0]"
+              class="mcp-media-output mcp-media-output--audio"
+              controls
+              preload="metadata"
+            ></audio>
+          </div>
 
           <div
             v-else
@@ -528,6 +812,12 @@ function closeImageCanvas() {
                 {{ mcpImageStageText }}
               </div>
             </Transition>
+            <div
+              v-if="mcpGenerationTaskIds.length"
+              class="mcp-image-task-ids"
+            >
+              任务ID: {{ mcpGenerationTaskIds.join(', ') }}
+            </div>
           </div>
         </div>
 
@@ -714,8 +1004,62 @@ function closeImageCanvas() {
 </template>
 
 <style scoped>
+.attachment-thumb {
+  display: block;
+  width: 4.5rem;
+  height: 4.5rem;
+  overflow: hidden;
+  border-radius: 0.75rem;
+  background: rgb(243 244 246);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  outline: 1px solid rgba(209, 213, 219, 0.9);
+  outline-offset: -1px;
+  transition: transform 160ms ease, box-shadow 160ms ease, outline-color 160ms ease;
+}
+
+.attachment-thumb:hover {
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.14);
+  outline-color: rgba(156, 163, 175, 0.95);
+  transform: translateY(-1px);
+}
+
+.attachment-thumb:focus-visible {
+  outline: 2px solid rgb(59 130 246);
+  outline-offset: 2px;
+}
+
+.attachment-thumb--user {
+  background: rgb(255 255 255);
+}
+
+.attachment-thumb__image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+:global(.dark) .attachment-thumb {
+  background: rgb(31 41 55);
+  outline-color: rgba(75, 85, 99, 0.95);
+}
+
+:global(.dark) .attachment-thumb--user {
+  background: rgb(17 24 39);
+}
+
 .mcp-image-card {
   isolation: isolate;
+}
+
+.mcp-image-card--result {
+  display: inline-block;
+  max-width: min(22rem, 72vw);
+  vertical-align: top;
+}
+
+.mcp-image-card--multi-result {
+  max-width: min(44rem, 74vw);
 }
 
 .mcp-image-stage {
@@ -732,21 +1076,112 @@ function closeImageCanvas() {
 }
 
 .mcp-image-stage--result {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgb(248 250 252);
+  display: inline-block;
+  min-height: 0;
+  max-width: 100%;
+  aspect-ratio: auto;
+  border-radius: 0.75rem;
+  background: transparent;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08), 0 10px 30px rgba(15, 23, 42, 0.08);
 }
 
 .mcp-image-output {
-  height: 100%;
-  width: 100%;
-  object-fit: contain;
+  display: block;
+  width: auto;
+  max-width: min(22rem, 72vw);
+  max-height: min(32rem, 62vh);
+  object-fit: scale-down;
   transition: transform 180ms ease, opacity 180ms ease;
 }
 
 .mcp-image-stage--result:hover .mcp-image-output {
   transform: scale(1.01);
+}
+
+.mcp-image-grid {
+  display: grid;
+  width: min(44rem, 74vw);
+  max-width: 100%;
+  grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
+  gap: 0.75rem;
+}
+
+.mcp-image-tile {
+  position: relative;
+  display: block;
+  min-height: 0;
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  border-radius: 0.75rem;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.88), rgba(248, 250, 252, 0.96)),
+    rgb(248 250 252);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08), 0 10px 30px rgba(15, 23, 42, 0.08);
+  transition: transform 180ms ease, box-shadow 180ms ease;
+}
+
+.mcp-image-tile:hover {
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.13);
+  transform: translateY(-1px);
+}
+
+.mcp-image-tile:focus-visible {
+  outline: 2px solid rgb(59 130 246);
+  outline-offset: 2px;
+}
+
+.mcp-image-tile-output {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  transition: transform 180ms ease, opacity 180ms ease;
+}
+
+.mcp-image-tile:hover .mcp-image-tile-output {
+  transform: scale(1.01);
+}
+
+.mcp-image-index {
+  position: absolute;
+  left: 0.75rem;
+  top: 0.75rem;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.9);
+  padding: 0.25rem 0.625rem;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1rem;
+  color: rgb(55 65 81);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.1);
+  backdrop-filter: blur(10px);
+}
+
+.mcp-media-output {
+  display: block;
+  width: min(34rem, 74vw);
+  max-width: 100%;
+  border-radius: 0.75rem;
+  background: rgb(15 23 42);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08), 0 10px 30px rgba(15, 23, 42, 0.08);
+}
+
+.mcp-media-output--video {
+  max-height: min(28rem, 62vh);
+}
+
+.mcp-audio-shell {
+  width: min(28rem, 74vw);
+  border-radius: 0.75rem;
+  background: rgb(255 255 255);
+  padding: 0.75rem;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08), 0 10px 30px rgba(15, 23, 42, 0.08);
+}
+
+.mcp-media-output--audio {
+  width: 100%;
+  background: transparent;
+  box-shadow: none;
 }
 
 .mcp-image-open-hint {
@@ -768,9 +1203,33 @@ function closeImageCanvas() {
 }
 
 .mcp-image-stage--result:hover .mcp-image-open-hint,
-.mcp-image-stage--result:focus-visible .mcp-image-open-hint {
+.mcp-image-stage--result:focus-visible .mcp-image-open-hint,
+.mcp-image-tile:hover .mcp-image-open-hint,
+.mcp-image-tile:focus-visible .mcp-image-open-hint {
   opacity: 1;
   transform: translateY(0);
+}
+
+.mcp-image-task-ids {
+  position: absolute;
+  left: 50%;
+  right: auto;
+  bottom: 1rem;
+  max-width: calc(100% - 2rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.78);
+  padding: 0.25rem 0.625rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1rem;
+  color: rgb(100 116 139);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
+  backdrop-filter: blur(10px);
+  transform: translateX(-50%);
 }
 
 .mcp-image-dots {
@@ -901,7 +1360,25 @@ function closeImageCanvas() {
 }
 
 :global(.dark) .mcp-image-stage--result {
-  background: rgb(3 7 18);
+  background: transparent;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.38), 0 14px 34px rgba(0, 0, 0, 0.26);
+}
+
+:global(.dark) .mcp-image-tile {
+  background:
+    linear-gradient(180deg, rgba(15, 23, 42, 0.94), rgba(3, 7, 18, 0.96)),
+    rgb(3 7 18);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.38), 0 14px 34px rgba(0, 0, 0, 0.26);
+}
+
+:global(.dark) .mcp-image-index {
+  background: rgba(15, 23, 42, 0.78);
+  color: rgb(203 213 225);
+}
+
+:global(.dark) .mcp-audio-shell {
+  background: rgb(15 23 42);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.38), 0 14px 34px rgba(0, 0, 0, 0.26);
 }
 
 :global(.dark) .mcp-image-dots {
@@ -983,8 +1460,21 @@ function closeImageCanvas() {
 }
 
 @media (max-width: 640px) {
-  .mcp-image-stage {
+  .mcp-image-stage:not(.mcp-image-stage--result) {
     min-height: min(20rem, calc(100vw - 5.5rem));
+  }
+
+  .mcp-image-card--result,
+  .mcp-image-output,
+  .mcp-media-output,
+  .mcp-audio-shell {
+    max-width: min(18rem, calc(100vw - 5.5rem));
+    width: min(18rem, calc(100vw - 5.5rem));
+  }
+
+  .mcp-image-grid {
+    width: min(18rem, calc(100vw - 5.5rem));
+    grid-template-columns: 1fr;
   }
 }
 
@@ -997,6 +1487,9 @@ function closeImageCanvas() {
   .mcp-image-text-enter-active,
   .mcp-image-text-leave-active,
   .mcp-image-output,
+  .mcp-image-tile,
+  .mcp-image-tile-output,
+  .mcp-media-output,
   .mcp-image-open-hint {
     animation: none;
     transition: none;

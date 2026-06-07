@@ -8,6 +8,10 @@ const { route, closeToRedirect, pushWithCurrentRedirect } = useRedirectNavigatio
 const { t } = useI18n()
 
 const items = [
+  { labelKey: 'adminNav.modelMarket', to: '/admin/models' },
+  { labelKey: 'adminNav.channels', to: '/admin/channels' },
+  { labelKey: 'adminNav.membership', to: '/admin/membership' },
+  { labelKey: 'adminNav.mcpManagement', to: '/admin/mcp' },
   { labelKey: 'adminNav.users', to: '/admin/users/overview' },
   { labelKey: 'adminNav.analytics', to: '/admin/analytics', disabled: true },
   { labelKey: 'adminNav.evaluations', to: '/admin/evaluations', disabled: true },

@@ -1,7 +1,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-const SIDEBAR_MODULE_PREFIXES = ['/settings', '/workspace', '/admin']
+const SIDEBAR_MODULE_PREFIXES = ['/settings', '/workspace', '/admin', '/tools']
 
 export function isSidebarModulePath(path: string) {
   return SIDEBAR_MODULE_PREFIXES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))

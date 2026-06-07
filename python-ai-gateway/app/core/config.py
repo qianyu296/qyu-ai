@@ -32,6 +32,7 @@ class Settings(BaseModel):
     async_task_poll_interval_seconds: float = 5.0
     default_model: str = "gpt-4o-mini"
     request_timeout_seconds: float = 120.0
+    timezone: str = "Asia/Shanghai"
     redis_url: str = ""
     redis_password: str = ""
     redis_key_prefix: str = "ai-gateway"
@@ -57,6 +58,7 @@ def get_settings() -> Settings:
         async_task_poll_interval_seconds=max(0.0, float(os.getenv("AI_GATEWAY_ASYNC_TASK_POLL_INTERVAL_SECONDS", "5"))),
         default_model=os.getenv("AI_GATEWAY_DEFAULT_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini",
         request_timeout_seconds=float(os.getenv("AI_GATEWAY_REQUEST_TIMEOUT_SECONDS", "120")),
+        timezone=os.getenv("AI_GATEWAY_TIMEZONE", "Asia/Shanghai").strip() or "Asia/Shanghai",
         redis_url=os.getenv("AI_GATEWAY_REDIS_URL", "").strip(),
         redis_password=os.getenv("AI_GATEWAY_REDIS_PASSWORD", "").strip(),
         redis_key_prefix=os.getenv("AI_GATEWAY_REDIS_KEY_PREFIX", "ai-gateway").strip() or "ai-gateway",

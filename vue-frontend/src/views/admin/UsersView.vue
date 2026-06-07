@@ -37,7 +37,7 @@ interface UserEditorForm {
   password: string
   role: AdminUserListItem['role']
   status: AdminUserListItem['status']
-  permissions: Record<PermissionKey, boolean>
+  permissions: Record<string, boolean>
 }
 
 const authStore = useAuthStore()
@@ -147,7 +147,7 @@ function fillEditor(detail: AdminUserDetail) {
   }
 }
 
-function normalizeEditorPermissions(permissions?: Record<string, unknown> | null): Record<PermissionKey, boolean> {
+function normalizeEditorPermissions(permissions?: Record<string, unknown> | null): Record<string, boolean> {
   const permissionList = permissions?.permissions
 
   return {

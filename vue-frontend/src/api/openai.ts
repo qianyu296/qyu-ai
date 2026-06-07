@@ -47,4 +47,8 @@ export const openaiApi = {
   getModelsByUpstreamId(upstreamId: string): Promise<OpenAiModelsResponse> {
     return apiClient.openaiGet(`/models/upstream/${encodeURIComponent(upstreamId)}`)
   },
+
+  previewModelsByUpstream(upstream: OpenAiUpstreamItem): Promise<OpenAiModelsResponse> {
+    return apiClient.openaiPost('/models/preview', upstream)
+  },
 }

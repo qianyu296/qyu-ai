@@ -13,7 +13,7 @@ declare module 'vue-router' {
   }
 }
 
-const ADMIN_HOME_ROUTE = { name: 'AdminSettings', params: { tab: 'general' } }
+const ADMIN_HOME_ROUTE = { name: 'AdminModelMarket' }
 
 const routes: RouteRecordRaw[] = [
   {
@@ -53,10 +53,21 @@ const routes: RouteRecordRaw[] = [
         props: true,
       },
       {
+        path: 'membership',
+        name: 'Membership',
+        component: () => import('@/views/membership/MembershipView.vue'),
+        meta: { requiresAuth: true, hideForAdmin: true },
+      },
+      {
+        path: 'tools',
+        name: 'ToolMarket',
+        component: () => import('@/views/tools/ToolMarketView.vue'),
+        meta: { requiresAuth: true, hideForAdmin: true },
+      },
+      {
         path: 'workspace/models',
         redirect: (to) => ({
-          name: 'AdminSettings',
-          params: { tab: 'models' },
+          name: 'AdminModelMarket',
           query: to.query,
         }),
         meta: { requiresAdmin: true },
@@ -104,6 +115,24 @@ const routes: RouteRecordRaw[] = [
         props: true,
       },
       {
+        path: 'admin/channels',
+        name: 'AdminChannels',
+        component: () => import('@/views/admin/ChannelsView.vue'),
+        meta: { requiresAdmin: true },
+      },
+      {
+        path: 'admin/models',
+        name: 'AdminModelMarket',
+        component: () => import('@/views/admin/ModelMarketView.vue'),
+        meta: { requiresAdmin: true },
+      },
+      {
+        path: 'admin/membership',
+        name: 'AdminMembership',
+        component: () => import('@/views/admin/MembershipView.vue'),
+        meta: { requiresAdmin: true },
+      },
+      {
         path: 'admin/settings',
         redirect: { name: 'AdminSettings', params: { tab: 'general' } },
         meta: { requiresAdmin: true },
@@ -117,11 +146,8 @@ const routes: RouteRecordRaw[] = [
       },
       {
         path: 'admin/mcp',
-        redirect: (to) => ({
-          name: 'AdminSettings',
-          params: { tab: 'mcp' },
-          query: to.query,
-        }),
+        name: 'AdminMcp',
+        component: () => import('@/views/admin/McpManagementView.vue'),
         meta: { requiresAdmin: true },
       },
     ],

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { Model } from '@/types'
 import { getModelAvatarUrl } from '@/api/client'
-import { modelApi } from '@/api/models'
+import { useAuthStore } from '@/stores/auth'
+import { useMembershipStore } from '@/stores/membership'
 import { useModelStore } from '@/stores/model'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch, type CSSProperties } from 'vue'
 
@@ -20,6 +21,8 @@ const props = withDefaults(defineProps<{
 })
 
 const modelStore = useModelStore()
+const authStore = useAuthStore()
+const membershipStore = useMembershipStore()
 const open = ref(false)
 const searchQuery = ref('')
 const isRefreshing = ref(false)
@@ -32,13 +35,35 @@ const currentModelName = computed(() => {
   return modelValue.value?.name ?? 'Select a model'
 })
 
-const filteredModels = computed(() => {
-  const keyword = searchQuery.value.trim().toLowerCase()
-  if (!keyword) {
+const availableModels = computed(() => {
+  if (!authStore.isAuthenticated || authStore.canAccessAdmin) {
     return modelStore.activeModels
   }
 
-  return modelStore.activeModels.filter((model) => {
+  if (!membershipStore.isMeResolved) {
+    return modelStore.activeModels
+  }
+
+  return modelStore.activeModels.filter((model) => membershipStore.isModelAllowed(model.id))
+})
+
+const hasSelectableModels = computed(() => availableModels.value.length > 0)
+
+const sortedModels = computed(() => {
+  return [...modelStore.activeModels].sort((left, right) => {
+    const leftLocked = isLocked(left) ? 1 : 0
+    const rightLocked = isLocked(right) ? 1 : 0
+    return leftLocked - rightLocked
+  })
+})
+
+const filteredModels = computed(() => {
+  const keyword = searchQuery.value.trim().toLowerCase()
+  if (!keyword) {
+    return sortedModels.value
+  }
+
+  return sortedModels.value.filter((model) => {
     const haystack = [
       model.name,
       model.id,
@@ -64,6 +89,13 @@ function getModelSourceLabel(model: Model) {
   return `${source} · ${provider}`
 }
 
+function isLocked(model: Model) {
+  return authStore.isAuthenticated
+    && !authStore.canAccessAdmin
+    && membershipStore.isMeResolved
+    && !membershipStore.isModelAllowed(model.id)
+}
+
 async function refreshModels() {
   if (isRefreshing.value) {
     return
@@ -71,13 +103,12 @@ async function refreshModels() {
 
   isRefreshing.value = true
   try {
-    const response = await modelApi.getModels()
-    modelStore.setModels(response.data ?? [])
+    await modelStore.refreshModels()
   } catch {
     // Keep the last usable list if the backend is temporarily unavailable.
   } finally {
     if (modelValue.value && !modelStore.activeModels.some((model) => model.id === modelValue.value?.id)) {
-      modelValue.value = modelStore.defaultModel
+      modelValue.value = availableModels.value[0] ?? null
     }
     isRefreshing.value = false
   }
@@ -104,6 +135,10 @@ function closePanel() {
 }
 
 function select(model: Model) {
+  if (isLocked(model)) {
+    return
+  }
+
   modelValue.value = model
   closePanel()
 }
@@ -123,8 +158,11 @@ function updatePanelPosition() {
   const spaceBelow = window.innerHeight - rect.bottom - gap - 8
   const openUp = props.compact && spaceAbove > Math.min(preferredHeight, spaceBelow)
   const maxHeight = Math.max(196, Math.min(preferredHeight, openUp ? spaceAbove : spaceBelow))
+  const measuredHeight = panelRef.value
+    ? Math.min(panelRef.value.scrollHeight || panelRef.value.offsetHeight, maxHeight)
+    : maxHeight
   const top = openUp
-    ? Math.max(8, rect.top - gap - maxHeight)
+    ? Math.max(8, rect.top - gap - measuredHeight)
     : rect.bottom + gap
 
   panelStyle.value = {
@@ -174,17 +212,35 @@ watch(open, async (value) => {
 
   updatePanelPosition()
   await nextTick()
+  updatePanelPosition()
   searchInputRef.value?.focus()
   scrollSelectedIntoView()
 })
 
-watch(filteredModels, () => {
+watch(filteredModels, async () => {
   if (open.value) {
+    await nextTick()
+    updatePanelPosition()
     scrollSelectedIntoView()
   }
 })
 
+watch(availableModels, (models) => {
+  if (!models.length) {
+    modelValue.value = null
+    closePanel()
+    return
+  }
+
+  if (modelValue.value && !models.some((model) => model.id === modelValue.value?.id)) {
+    modelValue.value = models[0]
+  }
+})
+
 onMounted(() => {
+  if (authStore.isAuthenticated && !authStore.canAccessAdmin) {
+    void membershipStore.loadMe().catch(() => undefined)
+  }
   window.addEventListener('pointerdown', handlePointerDown)
   window.addEventListener('resize', updatePanelPosition)
   window.addEventListener('scroll', updatePanelPosition, true)
@@ -253,8 +309,15 @@ onBeforeUnmount(() => {
             :key="model.id"
             :data-model-id="model.id"
             type="button"
-            class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-gray-100 dark:hover:bg-gray-800"
-            :class="model.id === modelValue?.id ? 'bg-gray-100 ring-1 ring-gray-200 dark:bg-gray-800 dark:ring-gray-700' : ''"
+            class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition"
+            :class="[
+              model.id === modelValue?.id ? 'bg-gray-100 ring-1 ring-gray-200 dark:bg-gray-800 dark:ring-gray-700' : '',
+              isLocked(model)
+                ? 'cursor-not-allowed opacity-55'
+                : 'hover:bg-gray-100 dark:hover:bg-gray-800',
+            ]"
+            :disabled="isLocked(model)"
+            :title="isLocked(model) ? '当前会员不可使用该模型' : model.name"
             @click="select(model)"
           >
             <img
@@ -274,8 +337,20 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
+            <span
+              v-if="isLocked(model)"
+              class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gray-100 text-gray-500 ring-1 ring-gray-200 dark:bg-gray-800 dark:text-gray-400 dark:ring-gray-700"
+              title="当前会员不可使用该模型"
+              aria-label="当前会员不可使用该模型"
+            >
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-3.5 w-3.5">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M6.5 8V6.5a3.5 3.5 0 1 1 7 0V8" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M5.5 8h9A1.5 1.5 0 0 1 16 9.5v5A1.5 1.5 0 0 1 14.5 16h-9A1.5 1.5 0 0 1 4 14.5v-5A1.5 1.5 0 0 1 5.5 8Z" />
+              </svg>
+            </span>
+
             <svg
-              v-if="model.id === modelValue?.id"
+              v-else-if="model.id === modelValue?.id"
               viewBox="0 0 20 20"
               fill="none"
               stroke="currentColor"
