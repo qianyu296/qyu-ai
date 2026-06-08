@@ -1,0 +1,38 @@
+# Local environment and secret files
+.env
+.env.*
+!.env.example
+!.env.docker.example
+docker-compose.yml
+python-ai-gateway/mcp_config.json
+
+# Dependencies and build output
+node_modules/
+dist/
+target/
+.venv/
+__pycache__/
+.pytest_cache/
+.pytest-tmp/
+
+# Runtime output
+*.log
+logs/
+java-backend/logs/
+java-backend/storage/
+vue-frontend/vite-*.log
+
+# Local development documentation
+docs/
+java-backend/docs/
+vue-frontend/docs/
+
+# Local tool state
+.idea/
+.vscode/
+.codegraph/
+.claude/
+.playwright-cli/
+
+# Archives and local tunnels
+*.zip

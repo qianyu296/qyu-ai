@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="QYU.AI">
+  <defs>
+    <linearGradient id="qyu-a" x1="18" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0f172a"/>
+      <stop offset="0.46" stop-color="#1d4ed8"/>
+      <stop offset="1" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="qyu-b" x1="32" y1="24" x2="94" y2="98" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#dbeafe"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="32" fill="url(#qyu-a)"/>
+  <circle cx="62" cy="58" r="30" fill="none" stroke="url(#qyu-b)" stroke-width="14"/>
+  <path d="M80 78l22 22" fill="none" stroke="#ffffff" stroke-width="14" stroke-linecap="round"/>
+  <path d="M93 31v35c0 18-11 31-29 31" fill="none" stroke="#bfdbfe" stroke-width="7" stroke-linecap="round" opacity=".8"/>
+</svg>

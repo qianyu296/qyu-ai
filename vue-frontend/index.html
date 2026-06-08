@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" type="image/svg+xml" href="/static/qyu-mark.svg" crossorigin="use-credentials" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="/static/qyu-mark.svg"
+      sizes="96x96"
+      crossorigin="use-credentials"
+    />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="/static/qyu-mark.svg"
+      crossorigin="use-credentials"
+    />
+    <link
+      rel="apple-touch-icon"
+      sizes="180x180"
+      href="/static/apple-touch-icon.png"
+      crossorigin="use-credentials"
+    />
+    <link rel="manifest" href="/manifest.json" crossorigin="use-credentials" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="theme-color" content="#171717" />
+    <meta name="robots" content="noindex,nofollow" />
+
+    <script src="/static/loader.js" defer crossorigin="use-credentials"></script>
+    <link rel="stylesheet" href="/static/custom.css" crossorigin="use-credentials" />
+
+    <script>
+      function resizeIframe(obj) {
+        obj.style.height = obj.contentWindow.document.documentElement.scrollHeight + 'px'
+      }
+    </script>
+
+    <script>
+      (() => {
+        const metaThemeColorTag = document.querySelector('meta[name="theme-color"]')
+        const prefersDarkTheme = window.matchMedia('(prefers-color-scheme: dark)').matches
+
+        if (!localStorage?.theme) {
+          localStorage.theme = 'system'
+        }
+
+        if (localStorage.theme === 'system') {
+          document.documentElement.classList.add(prefersDarkTheme ? 'dark' : 'light')
+          metaThemeColorTag?.setAttribute('content', prefersDarkTheme ? '#171717' : '#ffffff')
+        } else if (localStorage.theme === 'oled-dark') {
+          document.documentElement.style.setProperty('--color-gray-800', '#101010')
+          document.documentElement.style.setProperty('--color-gray-850', '#050505')
+          document.documentElement.style.setProperty('--color-gray-900', '#000000')
+          document.documentElement.style.setProperty('--color-gray-950', '#000000')
+          document.documentElement.classList.add('dark')
+          metaThemeColorTag?.setAttribute('content', '#000000')
+        } else if (localStorage.theme === 'light') {
+          document.documentElement.classList.add('light')
+          metaThemeColorTag?.setAttribute('content', '#ffffff')
+        } else {
+          document.documentElement.classList.add('dark')
+          metaThemeColorTag?.setAttribute('content', '#171717')
+        }
+
+        const preloadHref = document.documentElement.classList.contains('dark')
+          ? '/static/qyu-splash-dark.svg'
+          : '/static/qyu-splash-light.svg'
+        const preload = document.createElement('link')
+        preload.rel = 'preload'
+        preload.as = 'image'
+        preload.href = preloadHref
+        preload.setAttribute('fetchpriority', 'high')
+        document.head.appendChild(preload)
+
+        window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
+          if (localStorage.theme === 'system') {
+            if (e.matches) {
+              document.documentElement.classList.add('dark')
+              document.documentElement.classList.remove('light')
+              metaThemeColorTag?.setAttribute('content', '#171717')
+            } else {
+              document.documentElement.classList.add('light')
+              document.documentElement.classList.remove('dark')
+              metaThemeColorTag?.setAttribute('content', '#ffffff')
+            }
+          }
+        })
+
+        const isDarkMode = document.documentElement.classList.contains('dark')
+        const logo = document.createElement('img')
+        logo.id = 'logo'
+        logo.style =
+          'position: absolute; width: min(18rem, 62vw); height: auto; top: 44%; left: 50%; transform: translate(-50%, -50%); display:block;'
+        logo.loading = 'eager'
+        logo.fetchPriority = 'high'
+        logo.src = isDarkMode ? '/static/qyu-splash-dark.svg' : '/static/qyu-splash-light.svg'
+
+        document.addEventListener('DOMContentLoaded', () => {
+          const splash = document.getElementById('splash-screen')
+          if (splash) {
+            splash.prepend(logo)
+          }
+        })
+
+        window.setTimeout(() => {
+          const splash = document.getElementById('splash-screen')
+          if (splash && !document.getElementById('app')?.children.length) {
+            splash.style.opacity = '0'
+            splash.style.pointerEvents = 'none'
+            window.setTimeout(() => splash.remove(), 250)
+          }
+        }, 4000)
+      })()
+    </script>
+
+    <title>QYU.AI</title>
+  </head>
+
+  <body>
+    <div id="app"></div>
+
+    <div
+      id="splash-screen"
+      style="position: fixed; z-index: 100; top: 0; left: 0; width: 100%; height: 100%; transition: opacity 220ms ease"
+    ></div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+
+  <style>
+    html {
+      overflow-y: hidden !important;
+      overscroll-behavior-y: none;
+    }
+
+    #splash-screen {
+      background: #fff;
+    }
+
+    html.dark #splash-screen {
+      background: #000;
+    }
+  </style>
+</html>

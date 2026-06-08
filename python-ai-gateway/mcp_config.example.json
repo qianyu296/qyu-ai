@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "datetime": {
+      "transport": "stdio",
+      "command": "python",
+      "args": ["mcp_servers/datetime_server.py"]
+    },
+    "image_utils": {
+      "transport": "stdio",
+      "command": "python",
+      "args": ["mcp_servers/image_utils_server.py"]
+    },
+    "remote_mcp": {
+      "transport": "streamable_http",
+      "url": "https://example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer CHANGE_ME_REMOTE_MCP_TOKEN"
+      }
+    }
+  }
+}
