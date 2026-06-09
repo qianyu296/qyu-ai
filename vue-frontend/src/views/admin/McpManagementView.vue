@@ -12,6 +12,16 @@ type ServerDraft = Partial<McpServerItem> & {
   toolMetadataText: string
 }
 
+interface ToolSummary {
+  name: string
+  description: string
+  capability?: string
+  requires?: string[]
+  acceptsTaskIds?: boolean
+  autoInvoke?: boolean
+  source: 'discovered' | 'metadata'
+}
+
 const authStore = useAuthStore()
 const { router } = useRedirectNavigation('/')
 
@@ -43,6 +53,29 @@ const filteredServers = computed(() => {
 
 const selectedServer = computed(() => servers.value.find((server) => server.id === selectedServerId.value) ?? null)
 const selectedServerTools = computed(() => tools.value.filter((tool) => tool.serverId === selectedServerId.value))
+const selectedToolSummaries = computed<ToolSummary[]>(() => {
+  if (selectedServerTools.value.length) {
+    return selectedServerTools.value.map((tool) => ({
+      name: tool.name,
+      description: tool.description || '',
+      capability: tool.capability,
+      requires: tool.requires,
+      acceptsTaskIds: tool.acceptsTaskIds,
+      autoInvoke: tool.autoInvoke,
+      source: 'discovered',
+    }))
+  }
+
+  return (selectedServer.value?.toolMetadata ?? []).map((metadata) => ({
+    name: metadata.name,
+    description: typeof metadata.metadata?.description === 'string' ? metadata.metadata.description : '',
+    capability: metadata.capability,
+    requires: metadata.requires,
+    acceptsTaskIds: metadata.acceptsTaskIds,
+    autoInvoke: metadata.autoInvoke,
+    source: 'metadata',
+  }))
+})
 const enabledCount = computed(() => servers.value.filter((server) => server.enabled !== false).length)
 const connectedCount = computed(() => servers.value.filter((server) => server.lastStatus === 'connected' || server.lastStatus === 'ok').length)
 const capabilityCount = computed(() => {
@@ -654,72 +687,70 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="flex h-full w-full flex-col bg-[#f6f7f4] text-[#101214] dark:bg-[#050607] dark:text-white">
+  <div class="flex h-full w-full flex-col bg-slate-100 text-slate-950 dark:bg-slate-950 dark:text-slate-100">
     <AdminTopNav />
 
     <main class="min-h-0 flex-1 overflow-y-auto">
-      <div class="mx-auto flex w-full max-w-[1480px] flex-col gap-8 px-4 pb-12 pt-6 sm:px-6 lg:px-8">
-        <header class="relative overflow-hidden rounded-[2rem] bg-[#111513] p-1.5 ring-1 ring-black/5 dark:bg-white/[0.035] dark:ring-white/10">
-          <div class="relative overflow-hidden rounded-[calc(2rem-0.375rem)] bg-[#eff2e9] px-6 py-8 shadow-[inset_0_1px_0_rgba(255,255,255,0.75)] dark:bg-[#0b0d0e] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] sm:px-8 lg:px-10">
-            <div class="absolute right-8 top-8 hidden h-24 w-24 rounded-full border border-black/10 opacity-40 dark:border-white/10 lg:block"></div>
-            <div class="relative grid gap-8 lg:grid-cols-[1fr_560px] lg:items-end">
-              <div>
-                <div class="inline-flex rounded-full bg-white/70 px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.2em] text-[#667064] ring-1 ring-black/5 dark:bg-white/5 dark:text-white/55 dark:ring-white/10">
-                  MCP CONTROL PLANE
-                </div>
-                <h1 class="mt-5 max-w-3xl text-4xl font-semibold tracking-normal text-[#101214] dark:text-white sm:text-5xl">
-                  MCP 管理
-                </h1>
-                <p class="mt-4 max-w-2xl text-sm leading-6 text-[#667064] dark:text-white/55">
-                  管理员定义系统 MCP，用户只在工具广场选择连接。这里负责连接、启停、能力声明和工具发现。
-                </p>
+      <div class="mx-auto flex w-full max-w-[1500px] flex-col gap-5 px-4 py-5 lg:px-6">
+        <section class="rounded-xl border border-slate-200/80 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <div class="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
+            <div class="min-w-0">
+              <div class="text-xs font-semibold uppercase tracking-[0.14em] text-slate-400 dark:text-slate-500">
+                MCP 管理后台
               </div>
+              <h1 class="mt-2 text-2xl font-semibold text-slate-950 dark:text-slate-100">MCP 管理</h1>
+              <p class="mt-2 max-w-3xl text-sm leading-6 text-slate-500 dark:text-slate-400">
+                统一维护系统级 MCP 连接、工具发现和 capability 声明。用户侧只负责在工具广场选择可用服务。
+              </p>
+            </div>
 
-              <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <div
-                  v-for="stat in statCards"
-                  :key="stat.label"
-                  class="rounded-[1.35rem] bg-white/70 p-4 ring-1 ring-black/5 shadow-[0_18px_50px_rgba(38,44,38,0.08)] transition-transform duration-700 ease-[cubic-bezier(0.32,0.72,0,1)] hover:-translate-y-1 dark:bg-white/[0.055] dark:ring-white/10 dark:shadow-none"
-                >
-                  <div class="text-[10px] font-medium uppercase tracking-[0.16em] text-[#7d877a] dark:text-white/45">{{ stat.label }}</div>
-                  <div class="mt-3 text-3xl font-semibold tracking-normal text-[#101214] dark:text-white">{{ stat.value }}</div>
-                </div>
+            <div class="grid w-full grid-cols-2 gap-3 sm:w-auto sm:min-w-[460px] sm:grid-cols-4">
+              <div
+                v-for="stat in statCards"
+                :key="stat.label"
+                class="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3 dark:border-slate-800 dark:bg-slate-950/60"
+              >
+                <div class="text-xs uppercase tracking-[0.12em] text-slate-400 dark:text-slate-500">{{ stat.label }}</div>
+                <div class="mt-2 text-2xl font-semibold text-slate-950 dark:text-slate-100">{{ stat.value }}</div>
               </div>
             </div>
           </div>
-        </header>
+        </section>
 
-        <section class="grid gap-6 xl:grid-cols-[430px_minmax(0,1fr)]">
-          <form class="rounded-[2rem] bg-black/[0.035] p-1.5 ring-1 ring-black/5 dark:bg-white/[0.045] dark:ring-white/10" @submit.prevent="saveServer">
-            <div class="rounded-[calc(2rem-0.375rem)] bg-white p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_22px_70px_rgba(22,27,21,0.08)] dark:bg-[#0b0d0e] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
-              <div class="flex items-start justify-between gap-4">
+        <section class="grid items-start gap-5 xl:grid-cols-[360px_minmax(0,1fr)]">
+          <form class="mcp-panel p-4 xl:sticky xl:top-5" @submit.prevent="saveServer">
+              <div class="flex items-start justify-between gap-3">
                 <div>
-                  <div class="text-[10px] font-semibold uppercase tracking-[0.2em] text-[#8a927f] dark:text-white/40">CONNECTION</div>
-                  <h2 class="mt-2 text-lg font-semibold text-[#101214] dark:text-white">{{ draft.id ? '编辑 MCP 连接' : '定义 MCP 连接' }}</h2>
+                  <h2 class="text-base font-semibold text-slate-950 dark:text-slate-100">
+                    {{ draft.id ? '编辑 MCP 连接' : '新增 MCP 连接' }}
+                  </h2>
+                  <p class="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
+                    保存后可立即执行连接测试，并自动补齐工具能力声明。
+                  </p>
                 </div>
                 <button
                   type="button"
-                  class="rounded-full px-3 py-1.5 text-xs font-medium text-[#687063] transition duration-700 ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-[#eef1ea] hover:text-[#101214] dark:text-white/55 dark:hover:bg-white/10 dark:hover:text-white"
+                  class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-400 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                   @click="draft = createDraft()"
                 >
                   清空
                 </button>
               </div>
 
-              <div class="mt-5 grid gap-4">
+              <div class="mt-4 grid gap-3.5">
                 <label class="block">
-                  <span class="mb-2 block text-xs font-medium text-[#596052] dark:text-white/55">名称</span>
+                  <span class="mcp-label">名称</span>
                   <input v-model="draft.name" class="mcp-input" placeholder="Web Search MCP" />
                 </label>
 
                 <label class="block">
-                  <span class="mb-2 block text-xs font-medium text-[#596052] dark:text-white/55">MCP HTTP Endpoint</span>
+                  <span class="mcp-label">MCP HTTP Endpoint</span>
                   <input v-model="draft.baseUrl" class="mcp-input" placeholder="https://example.com/mcp" />
                 </label>
 
-                <div class="grid gap-4 sm:grid-cols-2">
+                <div class="grid gap-3 sm:grid-cols-2">
                   <label class="block">
-                    <span class="mb-2 block text-xs font-medium text-[#596052] dark:text-white/55">鉴权</span>
+                    <span class="mcp-label">鉴权方式</span>
                     <select v-model="draft.authType" class="mcp-input">
                       <option value="none">None</option>
                       <option value="bearer">Bearer Token</option>
@@ -727,60 +758,77 @@ onMounted(async () => {
                   </label>
 
                   <label class="block">
-                    <span class="mb-2 block text-xs font-medium text-[#596052] dark:text-white/55">超时秒数</span>
+                    <span class="mcp-label">超时秒数</span>
                     <input v-model.number="draft.timeoutSeconds" type="number" min="3" max="300" class="mcp-input" />
                   </label>
                 </div>
 
                 <label v-if="draft.authType === 'bearer'" class="block">
-                  <span class="mb-2 block text-xs font-medium text-[#596052] dark:text-white/55">Bearer Token</span>
+                  <span class="mcp-label">Bearer Token</span>
                   <input v-model="draft.bearerToken" type="password" class="mcp-input" placeholder="mcp_..." />
                 </label>
 
-                <label class="flex items-center justify-between rounded-[1.25rem] bg-[#f4f6f0] px-4 py-3 ring-1 ring-black/5 dark:bg-white/[0.045] dark:ring-white/10">
-                  <span class="text-sm font-medium text-[#20251f] dark:text-white/80">启用此系统 MCP</span>
-                  <input v-model="draft.enabled" type="checkbox" class="h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500" />
+                <label class="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                  <span class="text-sm font-medium text-slate-800 dark:text-slate-200">启用此系统 MCP</span>
+                  <input v-model="draft.enabled" type="checkbox" class="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-2 focus:ring-slate-500/30 dark:border-slate-700 dark:bg-slate-950 dark:text-white" />
                 </label>
 
-                <label class="block">
-                  <span class="mb-2 block text-xs font-medium text-[#596052] dark:text-white/55">自定义 Headers JSON</span>
-                  <textarea v-model="draft.headersText" rows="4" class="mcp-code-input" />
-                </label>
+                <details class="mcp-advanced group">
+                  <summary class="flex cursor-pointer list-none items-center justify-between gap-3 text-sm font-semibold text-slate-800 dark:text-slate-200">
+                    高级配置
+                    <span class="text-xs font-medium text-slate-400 transition group-open:rotate-180 dark:text-slate-500">展开</span>
+                  </summary>
+                  <div class="mt-3 grid gap-3">
+                    <label class="block">
+                      <span class="mcp-label">自定义 Headers JSON</span>
+                      <textarea v-model="draft.headersText" rows="3" class="mcp-code-input" spellcheck="false" />
+                    </label>
 
-                <label class="block">
-                  <span class="mb-2 block text-xs font-medium text-[#596052] dark:text-white/55">工具能力元数据 JSON</span>
-                  <textarea v-model="draft.toolMetadataText" rows="8" class="mcp-code-input" />
-                </label>
+                    <label class="block">
+                      <span class="mcp-label">工具能力元数据 JSON</span>
+                      <textarea v-model="draft.toolMetadataText" rows="5" class="mcp-code-input" spellcheck="false" />
+                    </label>
+                  </div>
+                </details>
               </div>
 
               <button
                 type="submit"
-                class="group mt-5 flex w-full items-center justify-between rounded-full bg-[#101214] py-2.5 pl-5 pr-2.5 text-sm font-semibold text-white transition duration-700 ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-[#1b211b] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 dark:bg-white dark:text-[#101214]"
+                class="group mt-4 flex w-full items-center justify-between rounded-full bg-slate-950 py-2.5 pl-5 pr-2.5 text-sm font-semibold text-white transition-all duration-500 ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-slate-800 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-100"
                 :disabled="isSaving"
               >
                 <span>{{ isSaving ? '保存中...' : '保存连接' }}</span>
-                <span class="grid h-8 w-8 place-items-center rounded-full bg-white/10 transition duration-700 ease-[cubic-bezier(0.32,0.72,0,1)] group-hover:translate-x-1 group-hover:-translate-y-[1px] dark:bg-black/10">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" class="h-4 w-4">
+                <span class="grid h-8 w-8 place-items-center rounded-full bg-white/10 transition-transform duration-500 ease-[cubic-bezier(0.32,0.72,0,1)] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 dark:bg-slate-950/10">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4">
                     <path d="M5 12h13M13 6l6 6-6 6" stroke-linecap="round" stroke-linejoin="round" />
                   </svg>
                 </span>
               </button>
-            </div>
           </form>
 
-          <div class="min-w-0 space-y-6 overflow-hidden">
-            <section class="rounded-[2rem] bg-black/[0.035] p-1.5 ring-1 ring-black/5 dark:bg-white/[0.045] dark:ring-white/10">
-              <div class="rounded-[calc(2rem-0.375rem)] bg-white p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_22px_70px_rgba(22,27,21,0.08)] dark:bg-[#0b0d0e] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
-                <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div class="min-w-0 space-y-5">
+              <section class="mcp-panel overflow-hidden">
+                <div class="flex flex-col gap-3 border-b border-slate-200/80 px-4 py-4 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
                   <div>
-                    <div class="text-[10px] font-semibold uppercase tracking-[0.2em] text-[#8a927f] dark:text-white/40">REGISTRY</div>
-                    <h2 class="mt-2 text-lg font-semibold text-[#101214] dark:text-white">系统 MCP 连接</h2>
+                    <h2 class="text-base font-semibold text-slate-950 dark:text-slate-100">系统 MCP 连接</h2>
+                    <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      点击任意连接可查看发现工具和能力声明。
+                    </p>
                   </div>
-                  <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
-                    <input v-model="searchText" class="mcp-input sm:w-72" placeholder="搜索名称、Endpoint、Capability" />
+                  <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <label class="flex w-full items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 transition focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/15 dark:border-slate-700 dark:bg-slate-950 dark:focus-within:border-blue-400 dark:focus-within:ring-blue-400/15 sm:w-80">
+                      <svg viewBox="0 0 24 24" fill="none" class="h-4 w-4 shrink-0 text-slate-400" stroke="currentColor" stroke-width="1.5">
+                        <path d="m20 20-4.25-4.25M10.75 18.25a7.5 7.5 0 1 1 0-15 7.5 7.5 0 0 1 0 15Z" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                      <input
+                        v-model="searchText"
+                        class="w-full bg-transparent text-sm text-slate-900 outline-none placeholder:text-slate-400 dark:text-slate-100"
+                        placeholder="搜索名称、Endpoint、Capability"
+                      />
+                    </label>
                     <button
                       type="button"
-                      class="rounded-full bg-[#edf0e8] px-4 py-2.5 text-sm font-medium text-[#20251f] transition duration-700 ease-[cubic-bezier(0.32,0.72,0,1)] hover:-translate-y-0.5 hover:bg-[#e2e7dc] dark:bg-white/10 dark:text-white dark:hover:bg-white/15"
+                      class="inline-flex items-center justify-center rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm font-medium text-slate-700 transition hover:border-slate-400 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                       :disabled="isLoading"
                       @click="loadServers"
                     >
@@ -789,51 +837,54 @@ onMounted(async () => {
                   </div>
                 </div>
 
-                <div v-if="isLoading" class="mt-5 rounded-[1.5rem] bg-[#f4f6f0] p-8 text-center text-sm text-[#687063] dark:bg-white/[0.045] dark:text-white/55">
+                <div v-if="isLoading" class="px-4 py-8 text-center text-sm text-slate-500 dark:text-slate-400">
                   正在加载 MCP 连接...
                 </div>
-                <div v-else-if="!filteredServers.length" class="mt-5 rounded-[1.5rem] border border-dashed border-black/10 p-8 text-center text-sm text-[#687063] dark:border-white/10 dark:text-white/55">
+                <div v-else-if="!filteredServers.length" class="mx-4 mb-4 rounded-lg border border-dashed border-slate-300 px-5 py-8 text-center text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400">
                   暂无 MCP 连接
                 </div>
-                <div v-else class="mt-5 grid gap-3">
+                <div v-else class="max-h-[500px] space-y-2 overflow-y-auto p-3">
                   <article
                     v-for="server in filteredServers"
                     :key="server.id"
-                    class="group rounded-[1.5rem] bg-[#f7f8f3] p-4 ring-1 ring-black/5 transition duration-700 ease-[cubic-bezier(0.32,0.72,0,1)] hover:-translate-y-0.5 hover:bg-[#f1f4ee] dark:bg-white/[0.045] dark:ring-white/10 dark:hover:bg-white/[0.07]"
-                    :class="selectedServerId === server.id ? 'outline outline-2 outline-[#101214]/10 dark:outline-white/15' : ''"
+                    class="cursor-pointer rounded-lg border border-slate-200 bg-white px-3.5 py-3 transition hover:border-slate-300 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700 dark:hover:bg-slate-950/40"
+                    :class="selectedServerId === server.id ? 'border-blue-200 bg-blue-50/40 ring-2 ring-blue-500/10 dark:border-blue-400/30 dark:bg-blue-500/10 dark:ring-blue-400/10' : ''"
                     @click="selectedServerId = server.id"
                   >
-                    <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+                    <div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
                       <div class="min-w-0">
                         <div class="flex flex-wrap items-center gap-2">
-                          <h3 class="truncate text-base font-semibold text-[#101214] dark:text-white">{{ server.name }}</h3>
-                          <span class="rounded-full px-2.5 py-1 text-[10px] font-semibold ring-1" :class="statusClass(server)">
+                          <span
+                            class="h-2 w-2 rounded-full"
+                            :class="server.enabled === false ? 'bg-slate-400' : server.lastError ? 'bg-red-500' : 'bg-emerald-500'"
+                          ></span>
+                          <h3 class="min-w-0 truncate text-sm font-semibold text-slate-950 dark:text-slate-100">{{ server.name }}</h3>
+                          <span class="rounded-md px-2.5 py-1 text-xs font-medium ring-1" :class="statusClass(server)">
                             {{ shortStatus(server) }}
                           </span>
                         </div>
-                        <div class="mt-2 break-all text-xs leading-5 text-[#687063] dark:text-white/50">{{ server.baseUrl }}</div>
-                        <div class="mt-3 flex flex-wrap items-center gap-2">
-                          <span class="rounded-full bg-white px-2.5 py-1 text-[10px] font-medium text-[#687063] ring-1 ring-black/5 dark:bg-black/20 dark:text-white/45 dark:ring-white/10">
-                            {{ toolCount(server) }} tools
-                          </span>
-                          <span class="rounded-full bg-white px-2.5 py-1 text-[10px] font-medium text-[#687063] ring-1 ring-black/5 dark:bg-black/20 dark:text-white/45 dark:ring-white/10">
-                            {{ formatTime(server.lastConnectedAt) }}
-                          </span>
+                        <div class="mt-1.5 line-clamp-1 break-all text-xs leading-5 text-slate-500 dark:text-slate-400">{{ server.baseUrl }}</div>
+                        <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
+                          <span class="mcp-chip">{{ toolCount(server) }} tools</span>
+                          <span class="mcp-chip">{{ formatTime(server.lastConnectedAt) }}</span>
                           <span
-                            v-for="tag in capabilityTags(server).slice(0, 3)"
+                            v-for="tag in capabilityTags(server).slice(0, 2)"
                             :key="tag"
-                            class="rounded-full bg-[#e9efe4] px-2.5 py-1 text-[10px] font-medium text-[#44513f] dark:bg-emerald-400/10 dark:text-emerald-100"
+                            class="mcp-chip"
                           >
                             {{ tag }}
                           </span>
-                          <span v-if="!capabilityTags(server).length" class="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-medium text-amber-700 dark:bg-amber-400/10 dark:text-amber-100">
+                          <span v-if="capabilityTags(server).length > 2" class="mcp-chip">
+                            +{{ capabilityTags(server).length - 2 }}
+                          </span>
+                          <span v-if="!capabilityTags(server).length" class="mcp-warning-chip">
                             未声明 capability
                           </span>
                         </div>
-                        <div v-if="server.lastError" class="mt-3 text-xs leading-5 text-red-600 dark:text-red-300">{{ server.lastError }}</div>
+                        <div v-if="server.lastError" class="mt-2 line-clamp-2 text-xs leading-5 text-red-600 dark:text-red-300">{{ server.lastError }}</div>
                       </div>
 
-                      <div class="flex flex-wrap gap-2 lg:justify-end">
+                      <div class="grid grid-cols-4 gap-2 lg:flex lg:shrink-0 lg:flex-wrap lg:justify-end">
                         <button type="button" class="mcp-row-button" :disabled="connectingServerId === server.id || server.enabled === false" @click.stop="connectServer(server)">
                           {{ connectingServerId === server.id ? '测试中...' : '测试' }}
                         </button>
@@ -848,20 +899,20 @@ onMounted(async () => {
                     </div>
                   </article>
                 </div>
-              </div>
-            </section>
+              </section>
 
-            <section class="grid min-w-0 gap-6 lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]">
-              <div class="min-w-0 rounded-[2rem] bg-black/[0.035] p-1.5 ring-1 ring-black/5 dark:bg-white/[0.045] dark:ring-white/10">
-                <div class="min-h-[360px] rounded-[calc(2rem-0.375rem)] bg-white p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.9)] dark:bg-[#0b0d0e] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
-                  <div class="flex items-center justify-between gap-4">
+              <section class="grid min-w-0 gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+                <div class="mcp-panel min-w-0 p-4">
+                  <div class="flex items-start justify-between gap-3">
                     <div>
-                      <div class="text-[10px] font-semibold uppercase tracking-[0.2em] text-[#8a927f] dark:text-white/40">DISCOVERY</div>
-                      <h2 class="mt-2 text-lg font-semibold text-[#101214] dark:text-white">工具发现</h2>
+                      <h2 class="text-base font-semibold text-slate-950 dark:text-slate-100">工具发现</h2>
+                      <p class="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
+                        来自当前选中 MCP 的实时工具列表。
+                      </p>
                     </div>
                     <button
                       type="button"
-                      class="rounded-full bg-[#edf0e8] px-4 py-2 text-sm font-medium text-[#20251f] transition duration-700 ease-[cubic-bezier(0.32,0.72,0,1)] hover:-translate-y-0.5 hover:bg-[#e2e7dc] disabled:opacity-60 dark:bg-white/10 dark:text-white dark:hover:bg-white/15"
+                      class="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 transition hover:border-slate-400 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                       :disabled="isRefreshingTools"
                       @click="refreshTools"
                     >
@@ -869,59 +920,56 @@ onMounted(async () => {
                     </button>
                   </div>
 
-                  <div v-if="!selectedServer" class="mt-6 rounded-[1.5rem] bg-[#f4f6f0] p-8 text-center text-sm text-[#687063] dark:bg-white/[0.045] dark:text-white/55">
+                  <div v-if="!selectedServer" class="mt-4 rounded-lg border border-dashed border-slate-300 px-5 py-8 text-center text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400">
                     选择一个 MCP 查看工具。
                   </div>
-                  <div v-else-if="!selectedServerTools.length" class="mt-6 rounded-[1.5rem] bg-[#f4f6f0] p-8 text-center text-sm text-[#687063] dark:bg-white/[0.045] dark:text-white/55">
+                  <div v-else-if="!selectedToolSummaries.length" class="mt-4 rounded-lg border border-slate-200 bg-slate-50 px-5 py-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
                     暂未发现工具，可先执行连接测试。
                   </div>
-                  <div v-else class="mt-6 space-y-3">
+                  <div v-else class="mt-4 max-h-[380px] space-y-2.5 overflow-y-auto pr-1">
                     <article
-                      v-for="tool in selectedServerTools"
-                      :key="`${tool.serverId}:${tool.name}`"
-                      class="rounded-[1.25rem] bg-[#f7f8f3] p-4 ring-1 ring-black/5 dark:bg-white/[0.045] dark:ring-white/10"
+                      v-for="tool in selectedToolSummaries"
+                      :key="`${selectedServerId}:${tool.name}:${tool.source}`"
+                      class="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3 dark:border-slate-800 dark:bg-slate-950/60"
                     >
-                      <div class="flex flex-wrap items-start justify-between gap-3">
+                      <div class="flex items-start justify-between gap-3">
                         <div class="min-w-0">
-                          <div class="truncate text-sm font-semibold text-[#101214] dark:text-white">{{ tool.name }}</div>
-                          <p class="mt-1 line-clamp-2 text-xs leading-5 text-[#687063] dark:text-white/50">{{ tool.description || '暂无描述' }}</p>
+                          <div class="truncate text-sm font-semibold text-slate-950 dark:text-slate-100">{{ tool.name }}</div>
+                          <p class="mt-1 line-clamp-2 text-xs leading-5 text-slate-500 dark:text-slate-400">{{ tool.description || '暂无描述' }}</p>
                         </div>
-                        <span class="rounded-full bg-white px-2.5 py-1 text-[10px] font-medium text-[#596052] ring-1 ring-black/5 dark:bg-black/20 dark:text-white/45 dark:ring-white/10">
-                          {{ tool.autoInvoke === false ? 'manual' : 'auto' }}
+                        <span class="rounded-md bg-white px-2.5 py-1 text-[11px] font-medium text-slate-500 ring-1 ring-slate-200 dark:bg-slate-900 dark:text-slate-400 dark:ring-slate-800">
+                          {{ tool.source === 'metadata' ? 'metadata' : tool.autoInvoke === false ? 'manual' : 'auto' }}
                         </span>
                       </div>
                       <div class="mt-3 flex flex-wrap gap-2">
-                        <span class="rounded-full bg-[#e9efe4] px-2.5 py-1 text-[10px] font-medium text-[#44513f] dark:bg-emerald-400/10 dark:text-emerald-100">
-                          {{ tool.capability || '未声明 capability' }}
-                        </span>
-                        <span v-if="tool.requires?.length" class="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-medium text-amber-700 dark:bg-amber-400/10 dark:text-amber-100">
+                        <span class="mcp-chip">{{ tool.capability || '未声明 capability' }}</span>
+                        <span v-if="tool.requires?.length" class="mcp-warning-chip">
                           requires: {{ tool.requires.join(', ') }}
                         </span>
-                        <span v-if="tool.acceptsTaskIds" class="rounded-full bg-cyan-50 px-2.5 py-1 text-[10px] font-medium text-cyan-700 dark:bg-cyan-400/10 dark:text-cyan-100">
+                        <span v-if="tool.acceptsTaskIds" class="mcp-info-chip">
                           accepts task ids
                         </span>
                       </div>
                     </article>
                   </div>
                 </div>
-              </div>
 
-              <div class="min-w-0 rounded-[2rem] bg-black/[0.035] p-1.5 ring-1 ring-black/5 dark:bg-white/[0.045] dark:ring-white/10">
-                <div class="min-h-[360px] min-w-0 rounded-[calc(2rem-0.375rem)] bg-[#101214] p-5 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] dark:bg-black">
-                  <div class="flex items-center justify-between">
+                <div class="mcp-panel min-w-0 p-4">
+                  <div class="flex items-start justify-between gap-3">
                     <div>
-                      <div class="text-[10px] font-semibold uppercase tracking-[0.2em] text-white/35">CAPABILITY MAP</div>
-                      <h2 class="mt-2 text-lg font-semibold">能力声明</h2>
+                      <h2 class="text-base font-semibold text-slate-950 dark:text-slate-100">能力声明</h2>
+                      <p class="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
+                        保存到当前连接的 toolMetadata。
+                      </p>
                     </div>
-                    <div class="rounded-full bg-white/10 px-3 py-1 text-xs text-white/55">
+                    <div class="rounded-md bg-slate-100 px-2.5 py-1 text-xs text-slate-500 dark:bg-slate-950 dark:text-slate-400">
                       {{ selectedServer?.toolMetadata?.length ?? 0 }} rules
                     </div>
                   </div>
 
-                  <pre class="mcp-capability-pre mt-6 max-h-[430px] overflow-auto rounded-[1.25rem] bg-black/35 p-4 text-xs leading-5 text-white/70 ring-1 ring-white/10">{{ JSON.stringify(selectedServer?.toolMetadata ?? [], null, 2) }}</pre>
+                  <pre class="mcp-capability-pre mt-4 max-h-[380px] overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-4 text-xs leading-5 text-slate-200">{{ JSON.stringify(selectedServer?.toolMetadata ?? [], null, 2) }}</pre>
                 </div>
-              </div>
-            </section>
+              </section>
           </div>
         </section>
       </div>
@@ -930,40 +978,56 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.mcp-label {
+  display: block;
+  margin-bottom: 0.375rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: rgb(71 85 105);
+}
+
+.mcp-panel {
+  border-radius: 0.75rem;
+  border: 1px solid rgb(226 232 240);
+  background: white;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.04);
+}
+
 .mcp-input {
   width: 100%;
-  border-radius: 1rem;
-  background: #f4f6f0;
-  padding: 0.7rem 0.95rem;
+  border-radius: 0.625rem;
+  border: 1px solid rgb(203 213 225);
+  background: white;
+  padding: 0.5625rem 0.75rem;
   font-size: 0.875rem;
-  color: #101214;
+  color: rgb(15 23 42);
   outline: none;
-  box-shadow: inset 0 0 0 1px rgb(16 18 20 / 0.06);
-  transition: box-shadow 700ms cubic-bezier(0.32, 0.72, 0, 1), background-color 700ms cubic-bezier(0.32, 0.72, 0, 1), transform 700ms cubic-bezier(0.32, 0.72, 0, 1);
+  transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
 }
 
 .mcp-input:focus {
-  background: #ffffff;
-  box-shadow: inset 0 0 0 1px rgb(16 18 20 / 0.16), 0 0 0 4px rgb(16 18 20 / 0.045);
+  border-color: rgb(59 130 246);
+  box-shadow: 0 0 0 3px rgb(59 130 246 / 0.15);
 }
 
 .mcp-code-input {
   width: 100%;
   resize: vertical;
-  border-radius: 1rem;
-  background: #101214;
-  padding: 0.8rem 0.95rem;
+  border-radius: 0.625rem;
+  border: 1px solid rgb(30 41 59);
+  background: rgb(15 23 42);
+  padding: 0.625rem 0.75rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   font-size: 0.75rem;
   line-height: 1.55;
-  color: rgb(255 255 255 / 0.82);
+  color: rgb(226 232 240);
   outline: none;
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
-  transition: box-shadow 700ms cubic-bezier(0.32, 0.72, 0, 1), transform 700ms cubic-bezier(0.32, 0.72, 0, 1);
+  transition: border-color 180ms ease, box-shadow 180ms ease;
 }
 
 .mcp-code-input:focus {
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.18), 0 0 0 4px rgb(16 18 20 / 0.06);
+  border-color: rgb(96 165 250);
+  box-shadow: 0 0 0 3px rgb(59 130 246 / 0.18);
 }
 
 .mcp-capability-pre {
@@ -973,71 +1037,137 @@ onMounted(async () => {
   word-break: break-word;
 }
 
+.mcp-advanced {
+  border-radius: 0.625rem;
+  border: 1px solid rgb(226 232 240);
+  background: rgb(248 250 252);
+  padding: 0.75rem;
+}
+
+.mcp-advanced summary::-webkit-details-marker {
+  display: none;
+}
+
+.mcp-chip,
+.mcp-warning-chip,
+.mcp-info-chip {
+  border-radius: 0.375rem;
+  padding: 0.25rem 0.625rem;
+  font-size: 0.6875rem;
+  font-weight: 500;
+}
+
+.mcp-chip {
+  background: rgb(241 245 249);
+  color: rgb(71 85 105);
+}
+
+.mcp-warning-chip {
+  background: rgb(255 251 235);
+  color: rgb(180 83 9);
+}
+
+.mcp-info-chip {
+  background: rgb(239 246 255);
+  color: rgb(29 78 216);
+}
+
 .mcp-row-button,
 .mcp-danger-button {
-  border-radius: 999px;
-  padding: 0.45rem 0.8rem;
+  display: inline-flex;
+  min-height: 2rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.5rem;
+  border: 1px solid rgb(203 213 225);
+  padding: 0.375rem 0.625rem;
   font-size: 0.75rem;
-  font-weight: 600;
-  transition: transform 700ms cubic-bezier(0.32, 0.72, 0, 1), background-color 700ms cubic-bezier(0.32, 0.72, 0, 1), color 700ms cubic-bezier(0.32, 0.72, 0, 1), opacity 700ms cubic-bezier(0.32, 0.72, 0, 1);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: border-color 180ms ease, background-color 180ms ease, color 180ms ease, opacity 180ms ease;
 }
 
 .mcp-row-button {
-  background: rgb(255 255 255 / 0.75);
-  color: #20251f;
-  box-shadow: inset 0 0 0 1px rgb(16 18 20 / 0.06);
+  color: rgb(51 65 85);
 }
 
 .mcp-row-button:hover {
-  transform: translateY(-1px);
-  background: #101214;
-  color: white;
+  border-color: rgb(148 163 184);
+  background: rgb(248 250 252);
 }
 
 .mcp-danger-button {
-  background: rgb(254 242 242 / 0.9);
-  color: #b42318;
-  box-shadow: inset 0 0 0 1px rgb(252 165 165 / 0.3);
+  border-color: rgb(254 202 202);
+  color: rgb(220 38 38);
 }
 
 .mcp-danger-button:hover {
-  transform: translateY(-1px);
-  background: #b42318;
-  color: white;
+  background: rgb(254 242 242);
 }
 
 .mcp-row-button:disabled,
 .mcp-danger-button:disabled {
   cursor: not-allowed;
   opacity: 0.55;
-  transform: none;
+}
+
+:global(.dark) .mcp-label {
+  color: rgb(148 163 184);
+}
+
+:global(.dark) .mcp-panel {
+  border-color: rgb(30 41 59);
+  background: rgb(15 23 42);
+  box-shadow: none;
 }
 
 :global(.dark) .mcp-input {
-  background: rgb(255 255 255 / 0.055);
-  color: white;
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1);
+  border-color: rgb(51 65 85);
+  background: rgb(15 23 42);
+  color: rgb(241 245 249);
 }
 
 :global(.dark) .mcp-input:focus {
-  background: rgb(255 255 255 / 0.08);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.2), 0 0 0 4px rgb(255 255 255 / 0.05);
+  border-color: rgb(96 165 250);
+  box-shadow: 0 0 0 3px rgb(96 165 250 / 0.16);
+}
+
+:global(.dark) .mcp-advanced {
+  border-color: rgb(51 65 85);
+  background: rgb(2 6 23 / 0.45);
+}
+
+:global(.dark) .mcp-chip {
+  background: rgb(15 23 42);
+  color: rgb(148 163 184);
+}
+
+:global(.dark) .mcp-warning-chip {
+  background: rgb(120 53 15 / 0.35);
+  color: rgb(252 211 77);
+}
+
+:global(.dark) .mcp-info-chip {
+  background: rgb(30 58 138 / 0.35);
+  color: rgb(147 197 253);
 }
 
 :global(.dark) .mcp-row-button {
-  background: rgb(255 255 255 / 0.08);
-  color: rgb(255 255 255 / 0.78);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1);
+  border-color: rgb(51 65 85);
+  color: rgb(226 232 240);
 }
 
 :global(.dark) .mcp-row-button:hover {
-  background: white;
-  color: #101214;
+  border-color: rgb(71 85 105);
+  background: rgb(30 41 59);
 }
 
 :global(.dark) .mcp-danger-button {
-  background: rgb(239 68 68 / 0.12);
-  color: rgb(254 202 202);
-  box-shadow: inset 0 0 0 1px rgb(248 113 113 / 0.18);
+  border-color: rgb(127 29 29 / 0.7);
+  color: rgb(252 165 165);
+}
+
+:global(.dark) .mcp-danger-button:hover {
+  background: rgb(127 29 29 / 0.35);
 }
 </style>

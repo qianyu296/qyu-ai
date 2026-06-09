@@ -20,7 +20,8 @@ const isRefreshing = ref(false)
 const updatingServerId = ref('')
 const connectingServerId = ref('')
 
-const installedCount = computed(() => servers.value.filter((server) => server.installed).length)
+const visibleServers = computed(() => servers.value.filter((server) => server.enabled !== false || server.installed))
+const installedCount = computed(() => visibleServers.value.filter((server) => server.installed).length)
 
 const filterItems = computed<FilterItem[]>(() => {
   const items: Array<{ id: MarketFilter; label: string; predicate: (server: McpServerItem) => boolean }> = [
@@ -40,14 +41,14 @@ const filterItems = computed<FilterItem[]>(() => {
     .map((item) => ({
       id: item.id,
       label: item.label,
-      count: servers.value.filter(item.predicate).length,
+      count: visibleServers.value.filter(item.predicate).length,
     }))
     .filter((item) => item.id === 'all' || item.id === 'installed' || item.count > 0)
 })
 
 const filteredServers = computed(() => {
   const keyword = searchText.value.trim().toLowerCase()
-  return servers.value.filter((server) => {
+  return visibleServers.value.filter((server) => {
     const filter = filterItems.value.find((item) => item.id === activeFilter.value)
     if (filter?.id === 'installed' && !server.installed) {
       return false
@@ -63,9 +64,9 @@ const filteredServers = computed(() => {
 })
 
 const heroStats = computed(() => [
-  { label: '可用 MCP', value: String(servers.value.length).padStart(2, '0') },
+  { label: '可用 MCP', value: String(visibleServers.value.length).padStart(2, '0') },
   { label: '我的开通', value: String(installedCount.value).padStart(2, '0') },
-  { label: '能力声明', value: String(servers.value.reduce((count, server) => count + capabilityTags(server).length, 0)).padStart(2, '0') },
+  { label: '能力声明', value: String(visibleServers.value.reduce((count, server) => count + capabilityTags(server).length, 0)).padStart(2, '0') },
 ])
 
 function getErrorMessage(error: unknown) {
@@ -92,6 +93,10 @@ async function loadServers(showToast = false) {
 }
 
 async function connectServer(server: McpServerItem) {
+  if (server.enabled === false) {
+    toast.error('该 MCP 已被管理员停用，暂时无法开通')
+    return
+  }
   updatingServerId.value = server.id
   try {
     await mcpApi.saveMyServer({ id: server.id, enabled: true })
@@ -118,6 +123,10 @@ async function disconnectServer(server: McpServerItem) {
 }
 
 async function testConnection(server: McpServerItem) {
+  if (server.enabled === false) {
+    toast.error('该 MCP 已被管理员停用，暂时无法测试')
+    return
+  }
   connectingServerId.value = server.id
   try {
     const response = await mcpApi.connectMyServer(server.id)
@@ -490,7 +499,7 @@ onMounted(() => {
                           v-if="server.installed"
                           type="button"
                           class="rounded-full px-3 py-2 text-xs font-medium text-slate-500 transition-all duration-500 ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-slate-100 hover:text-slate-950 disabled:opacity-50 dark:hover:bg-slate-900 dark:hover:text-white"
-                          :disabled="connectingServerId === server.id"
+                          :disabled="connectingServerId === server.id || server.enabled === false"
                           @click="testConnection(server)"
                         >
                           {{ connectingServerId === server.id ? '测试中' : '测试' }}

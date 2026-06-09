@@ -2,11 +2,13 @@
 import { authApi } from '@/api/auth'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
+import { useBrandingStore } from '@/stores/branding'
 import { useUiStore } from '@/stores/ui'
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 const authStore = useAuthStore()
+const brandingStore = useBrandingStore()
 const uiStore = useUiStore()
 const router = useRouter()
 const route = useRoute()
@@ -34,7 +36,7 @@ const pageTitle = computed(() => {
     return 'Settings'
   }
 
-  return 'QYU.AI'
+  return brandingStore.appName
 })
 
 async function handleSignOut() {
@@ -70,7 +72,7 @@ async function handleNewChat() {
         {{ pageTitle }}
       </div>
       <div class="truncate text-xs text-gray-500 dark:text-gray-400">
-        QYU.AI
+        {{ brandingStore.appName }}
       </div>
     </div>
 

@@ -5,7 +5,9 @@ import { chatApi, normalizeChatTitle } from '@/api/chats'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import { isSidebarModulePath, useRedirectNavigation } from '@/composables/useRedirectNavigation'
 import { useAuthStore } from '@/stores/auth'
+import { useBrandingStore } from '@/stores/branding'
 import { useChatStore } from '@/stores/chat'
+import { useMembershipStore } from '@/stores/membership'
 import { useUiStore } from '@/stores/ui'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -16,7 +18,9 @@ import { useAuthGateStore } from '@/stores/authGate'
 
 const authStore = useAuthStore()
 const authGate = useAuthGateStore()
+const brandingStore = useBrandingStore()
 const chatStore = useChatStore()
+const membershipStore = useMembershipStore()
 const uiStore = useUiStore()
 const { route, router, pushModuleEntry } = useRedirectNavigation('/')
 const { t } = useI18n()
@@ -31,7 +35,39 @@ const isAccountMenuOpen = ref(false)
 const isLoggingOut = ref(false)
 const isRail = computed(() => uiStore.sidebarCollapsed)
 const homePath = computed(() => authStore.canAccessAdmin ? '/admin/models' : '/')
+const appName = computed(() => brandingStore.appName)
 const displayName = computed(() => authStore.user?.name || authStore.user?.email || t('common.user'))
+const membershipLevelLabel = computed(() => {
+  if (!authStore.isAuthenticated) {
+    return t('sidebar.membershipLevel.guest')
+  }
+
+  if (authStore.canAccessAdmin) {
+    return t('settings.roles.admin')
+  }
+
+  if (membershipStore.isLoadingMe && !membershipStore.me) {
+    return t('sidebar.membershipLevel.loading')
+  }
+
+  const planName = membershipStore.me?.planName?.trim()
+    || t(`sidebar.membershipLevel.${membershipStore.me?.planCode || 'normal'}`)
+
+  return membershipStore.me?.expired ? `${planName} · ${t('sidebar.membershipLevel.expired')}` : planName
+})
+const membershipMetaLabel = computed(() => {
+  if (!authStore.isAuthenticated) {
+    return t('auth.modal.signInHint')
+  }
+
+  if (authStore.canAccessAdmin) {
+    return t('settings.roles.admin')
+  }
+
+  return membershipStore.me?.status === 'active'
+    ? t('sidebar.membershipLevel.active')
+    : membershipStore.me?.status || t('sidebar.membershipLevel.pending')
+})
 
 const navItems = computed(() => {
   if (authStore.canAccessAdmin) {
@@ -101,6 +137,14 @@ async function loadChats() {
   } finally {
     chatStore.isLoadingList = false
   }
+}
+
+async function ensureMembershipLoaded() {
+  if (!authStore.isAuthenticated || authStore.canAccessAdmin || membershipStore.isMeResolved) {
+    return
+  }
+
+  await membershipStore.loadMe().catch(() => undefined)
 }
 
 async function createNewChat() {
@@ -312,6 +356,7 @@ async function handleArchive(chatId: string) {
 
 onMounted(() => {
   void loadChats()
+  void ensureMembershipLoaded()
   window.addEventListener('pointerdown', handlePointerDown)
   window.addEventListener('keydown', handleEscape)
 })
@@ -326,10 +371,12 @@ watch(
   (isAuthenticated) => {
     if (isAuthenticated && !authStore.canAccessAdmin) {
       void loadChats()
+      void ensureMembershipLoaded()
       return
     }
 
     chatStore.setChatList([])
+    membershipStore.clear()
   }
 )
 
@@ -359,12 +406,12 @@ watch(
           type="button"
           class="flex h-10 min-w-10 items-center justify-center rounded-2xl text-gray-900 transition hover:bg-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/25 dark:text-gray-100 dark:hover:bg-gray-900"
           :class="isRail ? 'gap-2 px-2.5 md:w-10 md:gap-0 md:px-0' : 'gap-2 px-2.5'"
-          :aria-label="t('sidebar.home')"
-          title="QYU.AI"
+          :aria-label="appName"
+          :title="appName"
           @click="router.push(homePath)"
         >
-          <span class="grid h-5 w-5 place-items-center rounded-lg bg-gradient-to-br from-blue-500 via-cyan-400 to-emerald-300 text-[11px] font-semibold text-white shadow-sm shadow-blue-500/20">Q</span>
-          <span class="translate-y-[0.5px] text-sm font-semibold tracking-tight" :class="isRail ? 'md:hidden' : ''">QYU.AI</span>
+          <img :src="brandingStore.appLogoDisplayUrl" :alt="appName" class="h-5 w-5 rounded-lg object-cover" />
+          <span class="translate-y-[0.5px] truncate text-sm font-semibold tracking-tight" :class="isRail ? 'md:hidden' : ''">{{ appName }}</span>
         </button>
 
         <button
@@ -603,101 +650,161 @@ watch(
 
     <div
       ref="accountMenuRef"
-      class="relative border-t border-gray-200 px-1.5 pb-2 pt-1.5 dark:border-gray-800"
+      class="relative border-t border-gray-200/70 px-2.5 pb-3 pt-2 dark:border-white/10"
       :class="isRail ? 'md:border-t-0 md:px-0 md:py-0' : ''"
     >
       <div
         v-if="isAccountMenuOpen"
-        class="absolute bottom-[calc(100%+0.5rem)] left-2 z-50 w-60 overflow-hidden rounded-2xl border border-gray-200/80 bg-white/95 p-1.5 shadow-[0_18px_50px_rgba(15,23,42,0.18)] backdrop-blur dark:border-gray-700/80 dark:bg-gray-900/95 md:left-3"
-        :class="isRail ? 'md:bottom-3 md:left-[calc(100%+0.5rem)]' : ''"
+        class="account-menu-panel absolute bottom-[calc(100%+0.55rem)] left-3 z-40 w-[16.5rem] overflow-hidden rounded-lg border border-slate-200/80 bg-white p-2 shadow-[0_30px_100px_rgba(31,41,55,0.14)] transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] dark:border-white/10 dark:bg-slate-950 md:left-3"
+        :class="isRail ? 'md:bottom-3 md:left-[calc(100%+0.65rem)]' : ''"
       >
-        <div class="rounded-xl px-3 py-2">
-          <div class="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">
-            {{ authStore.isAuthenticated ? displayName : 'QYU.AI' }}
+        <div class="flex items-center gap-3 rounded-md border border-slate-200/70 border-l-slate-700 bg-slate-50/70 px-2.5 py-2.5 dark:border-white/10 dark:border-l-slate-300 dark:bg-white/[0.035]">
+          <UserAvatar
+            :src="authStore.user?.profile_image_url ?? null"
+            :name="authStore.user?.name || appName"
+            size="md"
+          />
+          <div class="min-w-0 flex-1">
+            <div class="truncate text-sm font-semibold tracking-[-0.015em] text-slate-800 dark:text-slate-100">
+              {{ authStore.isAuthenticated ? displayName : appName }}
+            </div>
+            <div class="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+              {{ authStore.isAuthenticated ? authStore.user?.email || membershipLevelLabel : t('auth.modal.description') }}
+            </div>
           </div>
-          <div class="truncate text-xs text-gray-500 dark:text-gray-400">
-            {{ authStore.isAuthenticated ? authStore.user?.email || t(`settings.roles.${authStore.user?.role || 'user'}`) : t('auth.modal.description') }}
+          <div class="shrink-0 text-right">
+            <div class="text-[10px] font-medium uppercase tracking-[0.14em] text-slate-400 dark:text-slate-500">
+              {{ t('sidebar.membershipLevel.label') }}
+            </div>
+            <div class="mt-1 max-w-20 truncate rounded-md border border-slate-800 bg-slate-800 px-1.5 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-white dark:border-white dark:bg-white dark:text-slate-900">
+              {{ membershipLevelLabel }}
+            </div>
           </div>
         </div>
 
-        <button
-          v-if="!authStore.isAuthenticated"
-          type="button"
-          class="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-medium text-gray-900 transition hover:bg-gray-100 dark:text-gray-100 dark:hover:bg-gray-800"
-          @click="handleSignIn"
-        >
-          <svg viewBox="0 0 24 24" fill="none" class="h-4 w-4" stroke="currentColor" stroke-width="1.8">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0 0 13.5 3h-6A2.25 2.25 0 0 0 5.25 5.25v13.5A2.25 2.25 0 0 0 7.5 21h6a2.25 2.25 0 0 0 2.25-2.25V15" />
-            <path stroke-linecap="round" stroke-linejoin="round" d="M12 8.25 18.75 12 12 15.75" />
-            <path stroke-linecap="round" stroke-linejoin="round" d="M18.75 12H9" />
-          </svg>
-          <span>{{ t('auth.signIn') }}</span>
-        </button>
+        <div class="mt-2 grid gap-1">
+          <button
+            v-if="!authStore.isAuthenticated"
+            type="button"
+            class="group flex w-full cursor-pointer items-center gap-3 rounded-md px-2.5 py-2 text-left text-sm font-medium text-slate-800 transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-slate-50 active:scale-[0.99] dark:text-slate-100 dark:hover:bg-white/[0.06]"
+            @click="handleSignIn"
+          >
+            <span class="grid h-7 w-7 shrink-0 place-items-center rounded border border-slate-200/70 bg-white text-slate-500 transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300">
+              <svg viewBox="0 0 24 24" fill="none" class="h-4 w-4" stroke="currentColor" stroke-width="1.7">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0 0 13.5 3h-6A2.25 2.25 0 0 0 5.25 5.25v13.5A2.25 2.25 0 0 0 7.5 21h6a2.25 2.25 0 0 0 2.25-2.25V15" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 8.25 18.75 12 12 15.75" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M18.75 12H9" />
+              </svg>
+            </span>
+            <span>{{ t('auth.signIn') }}</span>
+          </button>
 
-        <button
-          v-if="authStore.isAuthenticated"
-          type="button"
-          class="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-gray-700 transition hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-800"
-          @click="goToAccountSettings"
-        >
-          <svg viewBox="0 0 24 24" fill="none" class="h-4 w-4" stroke="currentColor" stroke-width="1.8">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M12 15.75A3.75 3.75 0 1 0 12 8.25a3.75 3.75 0 0 0 0 7.5Z" />
-            <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 12a7.5 7.5 0 0 1-.148 1.485l2.045 1.592-2.1 3.637-2.476-.997a7.545 7.545 0 0 1-2.571 1.487L13.5 21.75h-3l-.75-2.546a7.545 7.545 0 0 1-2.571-1.487l-2.476.997-2.1-3.637 2.045-1.592A7.5 7.5 0 0 1 4.5 12c0-.507.05-1 .148-1.485L2.603 8.923l2.1-3.637 2.476.997A7.545 7.545 0 0 1 9.75 4.796L10.5 2.25h3l.75 2.546a7.545 7.545 0 0 1 2.571 1.487l2.476-.997 2.1 3.637-2.045 1.592c.098.485.148.978.148 1.485Z" />
-          </svg>
-          <span>{{ t('sidebar.settings') }}</span>
-        </button>
+          <button
+            v-if="authStore.isAuthenticated"
+            type="button"
+            class="group flex w-full cursor-pointer items-center gap-3 rounded-md px-2.5 py-2 text-left text-sm font-medium text-slate-700 transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-slate-50 active:scale-[0.99] dark:text-slate-200 dark:hover:bg-white/[0.06]"
+            @click="goToAccountSettings"
+          >
+            <span class="grid h-7 w-7 shrink-0 place-items-center rounded border border-slate-200/70 bg-white text-slate-500 transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300">
+              <svg viewBox="0 0 24 24" fill="none" class="h-4 w-4" stroke="currentColor" stroke-width="1.7">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 15.75A3.75 3.75 0 1 0 12 8.25a3.75 3.75 0 0 0 0 7.5Z" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 12a7.5 7.5 0 0 1-.148 1.485l2.045 1.592-2.1 3.637-2.476-.997a7.545 7.545 0 0 1-2.571 1.487L13.5 21.75h-3l-.75-2.546a7.545 7.545 0 0 1-2.571-1.487l-2.476.997-2.1-3.637 2.045-1.592A7.5 7.5 0 0 1 4.5 12c0-.507.05-1 .148-1.485L2.603 8.923l2.1-3.637 2.476.997A7.545 7.545 0 0 1 9.75 4.796L10.5 2.25h3l.75 2.546a7.545 7.545 0 0 1 2.571 1.487l2.476-.997 2.1 3.637-2.045 1.592c.098.485.148.978.148 1.485Z" />
+              </svg>
+            </span>
+            <span class="flex-1">{{ t('sidebar.settings') }}</span>
+            <svg viewBox="0 0 20 20" fill="none" class="h-3.5 w-3.5 text-slate-300 transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] group-hover:translate-x-0.5 dark:text-slate-600" stroke="currentColor" stroke-width="2">
+              <path d="m7 4 6 6-6 6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
 
-        <button
-          v-if="authStore.isAuthenticated"
-          type="button"
-          :disabled="isLoggingOut"
-          class="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-red-600 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60 dark:text-red-300 dark:hover:bg-red-950/40"
-          @click="handleSignOut"
-        >
-          <svg viewBox="0 0 24 24" fill="none" class="h-4 w-4" stroke="currentColor" stroke-width="1.8">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0 0 13.5 3h-6A2.25 2.25 0 0 0 5.25 5.25v13.5A2.25 2.25 0 0 0 7.5 21h6a2.25 2.25 0 0 0 2.25-2.25V15" />
-            <path stroke-linecap="round" stroke-linejoin="round" d="M12 15.75 18.75 12 12 8.25" />
-            <path stroke-linecap="round" stroke-linejoin="round" d="M18.75 12H9" />
-          </svg>
-          <span>{{ isLoggingOut ? t('settings.processing') : t('settings.account.signOut') }}</span>
-        </button>
+          <button
+            v-if="authStore.isAuthenticated"
+            type="button"
+            :disabled="isLoggingOut"
+            class="group flex w-full cursor-pointer items-center gap-3 rounded-md px-2.5 py-2 text-left text-sm font-medium text-red-600 transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-red-50 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60 dark:text-red-300 dark:hover:bg-red-500/10"
+            @click="handleSignOut"
+          >
+            <span class="grid h-7 w-7 shrink-0 place-items-center rounded border border-red-100 bg-red-50 text-red-600 transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 dark:border-red-400/15 dark:bg-red-500/10 dark:text-red-300">
+              <svg viewBox="0 0 24 24" fill="none" class="h-4 w-4" stroke="currentColor" stroke-width="1.7">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0 0 13.5 3h-6A2.25 2.25 0 0 0 5.25 5.25v13.5A2.25 2.25 0 0 0 7.5 21h6a2.25 2.25 0 0 0 2.25-2.25V15" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 15.75 18.75 12 12 8.25" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M18.75 12H9" />
+              </svg>
+            </span>
+            <span>{{ isLoggingOut ? t('settings.processing') : t('settings.account.signOut') }}</span>
+          </button>
+        </div>
       </div>
 
       <button
         v-if="isRail"
         type="button"
-        class="mb-3 hidden h-10 w-10 rounded-full transition hover:ring-4 hover:ring-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/25 dark:hover:ring-gray-900 md:block"
+        class="mb-3 hidden h-10 w-10 rounded-lg border border-slate-200/70 bg-white transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] hover:-translate-y-0.5 hover:shadow-[0_14px_42px_rgba(31,41,55,0.10)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/25 dark:border-white/10 dark:bg-white/[0.045] md:block"
         :aria-label="authStore.user?.name || t('common.user')"
-        :title="authStore.user?.name || 'QYU.AI'"
+        :title="authStore.user?.name || appName"
+        :aria-expanded="isAccountMenuOpen"
         @click="toggleAccountMenu"
       >
         <UserAvatar
           :src="authStore.user?.profile_image_url ?? null"
-          :name="authStore.user?.name || 'QYU.AI'"
+          :name="authStore.user?.name || appName"
           size="sm"
         />
       </button>
 
       <button
         type="button"
-        class="flex w-full items-center rounded-2xl px-2 py-2 text-left transition hover:bg-gray-100/60 dark:hover:bg-gray-900/60"
+        class="group flex w-full cursor-pointer items-center rounded-lg border border-slate-200/80 bg-white p-1.5 text-left shadow-[0_16px_55px_rgba(31,41,55,0.07)] transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-[0_22px_72px_rgba(31,41,55,0.10)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/25 active:scale-[0.99] dark:border-white/10 dark:bg-white/[0.045] dark:hover:border-white/20 dark:hover:bg-white/[0.07] dark:hover:shadow-none"
         :class="isRail ? 'md:hidden' : ''"
+        :aria-expanded="isAccountMenuOpen"
         @click="toggleAccountMenu"
       >
         <UserAvatar
           :src="authStore.user?.profile_image_url ?? null"
-          :name="authStore.user?.name || 'QYU.AI'"
+          :name="authStore.user?.name || appName"
           size="sm"
         />
-        <div class="ml-3 min-w-0">
-          <div class="truncate text-sm font-medium text-gray-900 dark:text-gray-100">
-            {{ authStore.user?.name || 'QYU.AI' }}
+        <div class="ml-3 min-w-0 flex-1">
+          <div class="truncate text-sm font-semibold tracking-[-0.015em] text-slate-800 dark:text-slate-100">
+            {{ authStore.user?.name || appName }}
           </div>
-          <div class="truncate text-xs text-gray-500 dark:text-gray-400">
-            {{ authStore.user?.email ?? t('auth.modal.signInHint') }}
+          <div class="truncate text-xs text-slate-500 dark:text-slate-400">
+            {{ authStore.user?.email ?? membershipMetaLabel }}
           </div>
         </div>
+        <div class="ml-2 hidden max-w-20 shrink-0 truncate rounded border border-slate-200/70 bg-slate-50 px-1.5 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300 sm:block">
+          {{ membershipLevelLabel }}
+        </div>
+        <span class="ml-1 grid h-7 w-7 shrink-0 place-items-center rounded border border-slate-200/70 bg-slate-50 text-slate-400 transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-slate-700 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-500 dark:group-hover:text-slate-200">
+          <svg viewBox="0 0 20 20" fill="none" class="h-3.5 w-3.5 transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]" :class="isAccountMenuOpen ? 'rotate-180' : ''" stroke="currentColor" stroke-width="2">
+            <path d="m5 8 5 5 5-5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </span>
       </button>
     </div>
   </aside>
 </template>
+
+<style scoped>
+.account-menu-panel {
+  animation: accountMenuFadeUp 220ms cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+
+@keyframes accountMenuFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .account-menu-panel {
+    animation: none;
+  }
+}
+</style>

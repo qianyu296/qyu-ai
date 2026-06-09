@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Model } from '@/types'
-import { getModelAvatarUrl } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
+import { useBrandingStore } from '@/stores/branding'
 import { useMembershipStore } from '@/stores/membership'
 import { useModelStore } from '@/stores/model'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch, type CSSProperties } from 'vue'
@@ -22,6 +22,7 @@ const props = withDefaults(defineProps<{
 
 const modelStore = useModelStore()
 const authStore = useAuthStore()
+const brandingStore = useBrandingStore()
 const membershipStore = useMembershipStore()
 const open = ref(false)
 const searchQuery = ref('')
@@ -87,6 +88,10 @@ function getModelSourceLabel(model: Model) {
   const provider = getProviderLabel(model)
   const source = model.connection_type === 'external' || model.external ? '上游渠道' : '本地配置'
   return `${source} · ${provider}`
+}
+
+function getModelAvatar(model: Model) {
+  return model.meta?.profile_image_url || model.info?.meta?.profile_image_url || brandingStore.defaultModelAvatarDisplayUrl
 }
 
 function isLocked(model: Model) {
@@ -321,7 +326,7 @@ onBeforeUnmount(() => {
             @click="select(model)"
           >
             <img
-              :src="getModelAvatarUrl(model.id)"
+              :src="getModelAvatar(model)"
               :alt="model.name"
               class="h-[18px] w-[18px] shrink-0 rounded-full object-cover"
             />

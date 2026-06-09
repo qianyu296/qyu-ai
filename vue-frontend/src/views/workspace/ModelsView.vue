@@ -1,15 +1,16 @@
 <script setup lang="ts">
-import { getModelAvatarUrl } from '@/api/client'
 import { modelApi } from '@/api/models'
 import { openaiApi, type OpenAiUpstreamItem } from '@/api/openai'
 import WorkspaceTopNav from '@/components/layout/WorkspaceTopNav.vue'
 import { useDialog } from '@/composables/useDialog'
+import { useBrandingStore } from '@/stores/branding'
 import type { ApiError, CreateModelAdminRequest, Model, ModelAdminDetail, ModelAdminListItem } from '@/types'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 
 const PAGE_SIZE = 50
+const brandingStore = useBrandingStore()
 
 type JsonObject = Record<string, unknown>
 type BaseUrlParamKey = 'baseUrl' | 'base_url'
@@ -235,6 +236,10 @@ function formatTimestamp(timestamp?: number | null) {
 function getModelInitials(model: ModelAdminListItem) {
   const source = (model.name || model.id || '?').trim()
   return source.slice(0, 2).toUpperCase()
+}
+
+function getModelAvatar(model: ModelAdminListItem) {
+  return model.profileImageUrl || brandingStore.defaultModelAvatarDisplayUrl
 }
 
 function prettyJson(value: unknown) {
@@ -984,7 +989,7 @@ onBeforeUnmount(() => {
               <td class="px-4 py-3">
                 <div class="flex items-center gap-3">
                   <img
-                    :src="getModelAvatarUrl(model.id)"
+                    :src="getModelAvatar(model)"
                     :alt="model.name"
                     class="h-8 w-8 rounded-lg object-cover ring-1 ring-gray-200 dark:ring-gray-700"
                   />

@@ -1,5 +1,6 @@
 import { membershipApi } from '@/api/membership'
 import type {
+  MembershipActivationCode,
   MembershipAuditLog,
   MembershipMe,
   MembershipOrder,
@@ -15,6 +16,7 @@ export const useMembershipStore = defineStore('membership', () => {
   const plans = ref<MembershipPlan[]>([])
   const users = ref<MembershipUserItem[]>([])
   const orders = ref<MembershipOrder[]>([])
+  const activationCodes = ref<MembershipActivationCode[]>([])
   const auditLogs = ref<MembershipAuditLog[]>([])
   const isLoadingMe = ref(false)
   const isLoadingAdmin = ref(false)
@@ -77,15 +79,17 @@ export const useMembershipStore = defineStore('membership', () => {
   async function loadAdminData() {
     isLoadingAdmin.value = true
     try {
-      const [planList, userList, orderList, auditList] = await Promise.all([
+      const [planList, userList, orderList, activationCodeList, auditList] = await Promise.all([
         membershipApi.listPlans(),
         membershipApi.listUsers(),
         membershipApi.listOrders(),
+        membershipApi.listActivationCodes(),
         membershipApi.listAuditLogs(),
       ])
       plans.value = planList
       users.value = userList
       orders.value = orderList
+      activationCodes.value = activationCodeList
       auditLogs.value = auditList
     } finally {
       isLoadingAdmin.value = false
@@ -97,6 +101,7 @@ export const useMembershipStore = defineStore('membership', () => {
     plans.value = []
     users.value = []
     orders.value = []
+    activationCodes.value = []
     auditLogs.value = []
     isMeResolved.value = false
   }
@@ -106,6 +111,7 @@ export const useMembershipStore = defineStore('membership', () => {
     plans,
     users,
     orders,
+    activationCodes,
     auditLogs,
     isLoadingMe,
     isLoadingAdmin,

@@ -1,7 +1,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
@@ -154,6 +154,31 @@ async def list_tools() -> list[Tool]:
 
 
 WEEKDAY_NAMES = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
+FIXED_TIMEZONE_FALLBACKS = {
+    "UTC": timezone.utc,
+    "Etc/UTC": timezone.utc,
+    "Asia/Shanghai": timezone(timedelta(hours=8), "CST"),
+    "Asia/Singapore": timezone(timedelta(hours=8), "SGT"),
+    "Asia/Tokyo": timezone(timedelta(hours=9), "JST"),
+    "Asia/Seoul": timezone(timedelta(hours=9), "KST"),
+    "Europe/London": timezone.utc,
+    "Europe/Paris": timezone(timedelta(hours=1), "CET"),
+    "Europe/Berlin": timezone(timedelta(hours=1), "CET"),
+    "America/New_York": timezone(timedelta(hours=-5), "EST"),
+    "America/Chicago": timezone(timedelta(hours=-6), "CST"),
+    "America/Los_Angeles": timezone(timedelta(hours=-8), "PST"),
+}
+
+
+def safe_zoneinfo(tz_name: str):
+    """在精简 Python 环境缺少 IANA tzdata 时，给常用时区提供固定偏移兜底。"""
+    try:
+        return ZoneInfo(tz_name)
+    except ZoneInfoNotFoundError:
+        fallback = FIXED_TIMEZONE_FALLBACKS.get(tz_name)
+        if fallback is not None:
+            return fallback
+        raise
 
 
 def parse_datetime(s: str) -> datetime:
@@ -172,7 +197,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
         if name == "now":
             tz_name = arguments.get("timezone")
             if tz_name:
-                tz = ZoneInfo(tz_name)
+                tz = safe_zoneinfo(tz_name)
             else:
                 tz = None
             now = datetime.now(tz)
@@ -180,8 +205,8 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
 
         elif name == "convert_timezone":
             dt = parse_datetime(arguments["time_str"])
-            from_tz = ZoneInfo(arguments["from_tz"])
-            to_tz = ZoneInfo(arguments["to_tz"])
+            from_tz = safe_zoneinfo(arguments["from_tz"])
+            to_tz = safe_zoneinfo(arguments["to_tz"])
             dt_with_tz = dt.replace(tzinfo=from_tz)
             converted = dt_with_tz.astimezone(to_tz)
             result = f"{arguments['time_str']} ({arguments['from_tz']}) = {converted.strftime('%Y-%m-%d %H:%M:%S')} ({arguments['to_tz']})"
@@ -203,21 +228,21 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
         elif name == "format_timestamp":
             ts = arguments["timestamp"]
             tz_name = arguments.get("timezone", "UTC")
-            tz = ZoneInfo(tz_name)
+            tz = safe_zoneinfo(tz_name)
             dt = datetime.fromtimestamp(ts, tz=tz)
             result = dt.strftime(f"%Y-%m-%d %H:%M:%S %Z")
 
         elif name == "to_timestamp":
             dt = parse_datetime(arguments["date_str"])
             tz_name = arguments.get("timezone", "UTC")
-            tz = ZoneInfo(tz_name)
+            tz = safe_zoneinfo(tz_name)
             dt_with_tz = dt.replace(tzinfo=tz)
             result = str(int(dt_with_tz.timestamp()))
 
         elif name == "list_timezones":
             lines = []
             for tz_name in COMMON_TIMEZONES:
-                tz = ZoneInfo(tz_name)
+                tz = safe_zoneinfo(tz_name)
                 now = datetime.now(tz)
                 lines.append(f"  {tz_name:<25} {now.strftime('%Y-%m-%d %H:%M:%S')}")
             result = "常用时区当前时间:\n" + "\n".join(lines)

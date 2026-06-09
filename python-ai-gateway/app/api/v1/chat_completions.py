@@ -30,9 +30,25 @@ def _request_has_inline_mcp_servers(request: ChatCompletionRequest) -> bool:
     return isinstance(servers, dict) and bool(servers)
 
 
+def _request_has_enabled_web_search(request: ChatCompletionRequest) -> bool:
+    payload = getattr(request, "web_search_config", None)
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except json.JSONDecodeError:
+            return False
+    if not isinstance(payload, dict):
+        return False
+    return payload.get("enabled") is True
+
+
 def _should_route_to_mcp_agent(request: ChatCompletionRequest) -> bool:
     settings = get_settings()
-    if not settings.mcp_agent_enabled or settings.engine != "langchain":
+    if settings.engine != "langchain":
+        return False
+    if _request_has_enabled_web_search(request):
+        return True
+    if not settings.mcp_agent_enabled:
         return False
     if getattr(request, "mcp_config", None) is not None:
         return _request_has_inline_mcp_servers(request)

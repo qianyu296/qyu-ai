@@ -1,4 +1,8 @@
 import type {
+  MembershipActivationCode,
+  MembershipActivationCodeGeneratePayload,
+  MembershipActivationCodeRedeemResult,
+  MembershipActivationCodeUpdatePayload,
   MembershipAuditLog,
   MembershipBenefits,
   MembershipMe,
@@ -57,6 +61,25 @@ type RawMembershipUserItem = Partial<MembershipUserItem> & {
   benefit_overrides?: Record<string, unknown>
   effective_benefits?: MembershipUserItem['effectiveBenefits']
   image_used_today?: number
+}
+
+type RawMembershipActivationCode = Partial<MembershipActivationCode> & {
+  plan_code?: string
+  plan_name?: string
+  duration_days?: number | null
+  code_expires_at?: number | null
+  used_by_user_id?: string | null
+  used_by_email?: string | null
+  used_at?: number | null
+  created_by?: string | null
+  updated_by?: string | null
+  created_at?: number | null
+  updated_at?: number | null
+}
+
+type RawMembershipActivationCodeRedeemResult = Partial<MembershipActivationCodeRedeemResult> & {
+  activation_code?: RawMembershipActivationCode
+  membership?: RawMembershipMe
 }
 
 const defaultBenefits: MembershipBenefits = {
@@ -135,6 +158,28 @@ function normalizeMembershipUser(item: RawMembershipUserItem): MembershipUserIte
   }
 }
 
+function normalizeActivationCode(item: RawMembershipActivationCode): MembershipActivationCode {
+  return {
+    id: item.id ?? '',
+    code: item.code ?? '',
+    planCode: item.planCode ?? item.plan_code ?? 'normal',
+    planName: item.planName ?? item.plan_name ?? item.planCode ?? item.plan_code ?? '普通用户',
+    durationDays: item.durationDays ?? item.duration_days ?? null,
+    status: item.status ?? 'active',
+    codeExpiresAt: item.codeExpiresAt ?? item.code_expires_at ?? null,
+    expired: item.expired ?? false,
+    usedByUserId: item.usedByUserId ?? item.used_by_user_id ?? null,
+    usedByEmail: item.usedByEmail ?? item.used_by_email ?? null,
+    usedAt: item.usedAt ?? item.used_at ?? null,
+    note: item.note ?? null,
+    source: item.source ?? null,
+    createdBy: item.createdBy ?? item.created_by ?? null,
+    updatedBy: item.updatedBy ?? item.updated_by ?? null,
+    createdAt: item.createdAt ?? item.created_at ?? null,
+    updatedAt: item.updatedAt ?? item.updated_at ?? null,
+  }
+}
+
 function toPlanUpdateRequest(body: MembershipPlanUpdatePayload) {
   return {
     code: body.code,
@@ -158,6 +203,28 @@ function toUserUpdateRequest(body: MembershipUserUpdatePayload) {
     starts_at: body.startsAt,
     expires_at: body.expiresAt,
     benefit_overrides: body.benefitOverrides ?? {},
+    reason: body.reason,
+  }
+}
+
+function toActivationCodeGenerateRequest(body: MembershipActivationCodeGeneratePayload) {
+  return {
+    plan_code: body.planCode,
+    count: body.count,
+    duration_days: body.durationDays,
+    code_expires_at: body.codeExpiresAt,
+    prefix: body.prefix,
+    note: body.note,
+  }
+}
+
+function toActivationCodeUpdateRequest(body: MembershipActivationCodeUpdatePayload) {
+  return {
+    plan_code: body.planCode,
+    duration_days: body.durationDays,
+    status: body.status,
+    code_expires_at: body.codeExpiresAt,
+    note: body.note,
     reason: body.reason,
   }
 }
@@ -191,6 +258,37 @@ export const membershipApi = {
 
   listOrders(params?: { page?: number }): Promise<MembershipOrder[]> {
     return apiClient.get('/membership/orders', params as Record<string, string | number | boolean>)
+  },
+
+  listActivationCodes(params?: { query?: string; status?: string; page?: number }): Promise<MembershipActivationCode[]> {
+    return apiClient
+      .get<RawMembershipActivationCode[]>('/membership/activation-codes', params as Record<string, string | number | boolean>)
+      .then((items) => items.map(normalizeActivationCode))
+  },
+
+  generateActivationCodes(body: MembershipActivationCodeGeneratePayload): Promise<MembershipActivationCode[]> {
+    return apiClient
+      .post<RawMembershipActivationCode[]>('/membership/activation-codes/generate', toActivationCodeGenerateRequest(body))
+      .then((items) => items.map(normalizeActivationCode))
+  },
+
+  updateActivationCode(id: string, body: MembershipActivationCodeUpdatePayload): Promise<MembershipActivationCode> {
+    return apiClient
+      .put<RawMembershipActivationCode>(`/membership/activation-codes/${encodeURIComponent(id)}`, toActivationCodeUpdateRequest(body))
+      .then(normalizeActivationCode)
+  },
+
+  deleteActivationCode(id: string): Promise<void> {
+    return apiClient.del(`/membership/activation-codes/${encodeURIComponent(id)}`)
+  },
+
+  redeemActivationCode(code: string): Promise<MembershipActivationCodeRedeemResult> {
+    return apiClient
+      .post<RawMembershipActivationCodeRedeemResult>('/membership/activation-codes/redeem', { code })
+      .then((item) => ({
+        activationCode: normalizeActivationCode(item.activationCode ?? item.activation_code ?? {}),
+        membership: normalizeMe(item.membership ?? {}),
+      }))
   },
 
   listAuditLogs(params?: { page?: number }): Promise<MembershipAuditLog[]> {

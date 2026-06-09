@@ -71,6 +71,74 @@ function resolveModelReasoningEffort(model: Model | null | undefined) {
   return ['low', 'medium', 'high', 'xhigh'].includes(normalized) ? normalized : null
 }
 
+const STREAM_RESUME_STORAGE_PREFIX = 'qyu.chat.stream.'
+const STREAM_RESUME_DELAYS = [500, 1500, 3000]
+
+interface StreamResumeState {
+  streamId: string
+  lastSeq: number
+  chatId: string
+  assistantMessageId: string
+}
+
+function streamResumeKey(chatId: string, assistantMessageId: string) {
+  return `${STREAM_RESUME_STORAGE_PREFIX}${chatId}:${assistantMessageId}`
+}
+
+function saveStreamResumeState(state: StreamResumeState) {
+  window.localStorage.setItem(streamResumeKey(state.chatId, state.assistantMessageId), JSON.stringify(state))
+}
+
+function loadStreamResumeState(chatId: string, assistantMessageId: string) {
+  const raw = window.localStorage.getItem(streamResumeKey(chatId, assistantMessageId))
+  if (!raw) {
+    return null
+  }
+
+  try {
+    const parsed = JSON.parse(raw) as Partial<StreamResumeState>
+    if (
+      parsed.chatId === chatId
+      && parsed.assistantMessageId === assistantMessageId
+      && typeof parsed.streamId === 'string'
+      && parsed.streamId
+      && typeof parsed.lastSeq === 'number'
+    ) {
+      return parsed as StreamResumeState
+    }
+  } catch {
+    // ignore corrupt persisted stream state
+  }
+
+  clearStreamResumeState(chatId, assistantMessageId)
+  return null
+}
+
+function pendingStreamResumeStates(chatId: string) {
+  const prefix = `${STREAM_RESUME_STORAGE_PREFIX}${chatId}:`
+  const states: StreamResumeState[] = []
+  for (let index = 0; index < window.localStorage.length; index += 1) {
+    const key = window.localStorage.key(index)
+    if (!key?.startsWith(prefix)) {
+      continue
+    }
+    const assistantMessageId = key.slice(prefix.length)
+    const state = loadStreamResumeState(chatId, assistantMessageId)
+    if (state) {
+      states.push(state)
+    }
+  }
+  return states
+}
+
+function clearStreamResumeState(chatId: string, assistantMessageId: string) {
+  window.localStorage.removeItem(streamResumeKey(chatId, assistantMessageId))
+}
+
+function wait(ms: number) {
+  return new Promise((resolve) => window.setTimeout(resolve, ms))
+}
+
 function cloneHistory(history?: ChatHistory | null): ChatHistory {
   if (!history) {
     return {
@@ -508,6 +576,14 @@ export function useChat() {
         return
       }
       syncChatModelParams(chat, selectedModel.value)
+      if (chat.models[0] !== modelId || chat.models.length !== 1) {
+        chat.models = [modelId]
+        chatStore.updateChatInList(chat.id, {
+          models: [...chat.models],
+          updated_at: Date.now(),
+        })
+        void saveChatSnapshotForChat(chat)
+      }
       void refreshContextStatus()
     }
   )
@@ -753,6 +829,7 @@ export function useChat() {
     }
 
     await refreshContextStatus()
+    void resumePersistedStreamsForChat(chatId)
   }
 
   function clearStaleMcpGenerationCards(chat: Chat) {
@@ -1006,6 +1083,105 @@ export function useChat() {
     })
   }
 
+  function applyStreamDelta(delta: StreamDelta, assistantMessage: MessageNode, streamChatId: string) {
+    if (isMcpGenerationEvent(delta)) {
+      const previousInfo = assistantMessage.info ?? {}
+      if (delta.clear_card) {
+        const { mcp_image_generation: _removed, ...nextInfo } = previousInfo
+        assistantMessage.info = Object.keys(nextInfo).length > 0 ? nextInfo : undefined
+        syncStreamMessageToCurrentChat(streamChatId, assistantMessage)
+        refreshVisibleMessagesIfCurrent(streamChatId)
+        return
+      }
+
+      const archivedFile = normalizeChatFile(delta.archived_file)
+      if (archivedFile) {
+        assistantMessage.files = appendUniqueChatFile(assistantMessage.files, archivedFile)
+      }
+
+      assistantMessage.info = {
+        ...previousInfo,
+        mcp_image_generation: {
+          status: normalizeMcpGenerationStatus(delta),
+          category: delta.category,
+          media_type: delta.media_type ?? delta.mediaType ?? delta.category,
+          message: delta.error_message ?? delta.message,
+          serverId: delta.server_id,
+          serverName: delta.server_name,
+          toolName: delta.tool_name,
+          pollingToolName: delta.polling_tool_name,
+          arguments: delta.arguments,
+          result: delta.result,
+          task_ids: delta.task_ids,
+          taskIds: delta.taskIds,
+          pollCount: delta.poll_count && delta.poll_count > 0 ? delta.poll_count : undefined,
+          taskPending: delta.type === 'mcp_tool_result' && hasPendingGenerationTask(delta.result, mcpEventMediaType(delta)),
+          completed: delta.completed,
+          failed: delta.failed,
+          timedOut: delta.timed_out,
+          archivedFile: archivedFile ?? (previousInfo.mcp_image_generation as { archivedFile?: ChatFile } | undefined)?.archivedFile,
+        },
+      }
+      syncStreamMessageToCurrentChat(streamChatId, assistantMessage)
+      refreshVisibleMessagesIfCurrent(streamChatId)
+      return
+    }
+
+    if (isMcpToolEvent(delta)) {
+      const previousInfo = assistantMessage.info ?? {}
+      assistantMessage.info = {
+        ...previousInfo,
+        mcp_tool_call: {
+          status: delta.type === 'mcp_tool_start' ? 'running' : (delta.failed || delta.status === 'error') ? 'error' : 'done',
+          message: delta.message,
+          toolName: delta.tool_name,
+          result: delta.result,
+          completed: delta.type === 'mcp_tool_result',
+          failed: delta.failed || delta.status === 'error',
+          error_message: delta.error_message,
+        },
+      }
+      syncStreamMessageToCurrentChat(streamChatId, assistantMessage)
+      refreshVisibleMessagesIfCurrent(streamChatId)
+      return
+    }
+
+    if (delta.context_compression) {
+      compressionState.value = { ...delta.context_compression }
+      return
+    }
+
+    if (delta.context_status) {
+      contextStatus.value = { ...delta.context_status }
+      if (delta.context_status.compressed) {
+        compressionState.value = null
+      }
+      return
+    }
+
+    if (delta.knowledge_context) {
+      assistantMessage.info = {
+        ...(assistantMessage.info ?? {}),
+        knowledge_context: delta.knowledge_context,
+      }
+      syncStreamMessageToCurrentChat(streamChatId, assistantMessage)
+      isRetrievingKnowledge.value = false
+      return
+    }
+
+    const chunk = delta.choices?.[0]?.delta?.content
+    if (chunk) {
+      isRetrievingKnowledge.value = false
+      pendingStreamContent += chunk
+      scheduleStreamFlush(assistantMessage, streamChatId)
+    }
+
+    if (delta.usage) {
+      assistantMessage.usage = { ...delta.usage }
+      syncStreamMessageToCurrentChat(streamChatId, assistantMessage)
+    }
+  }
+
   async function saveChatSnapshot() {
     const chat = chatStore.currentChat
     if (!chat) {
@@ -1097,6 +1273,145 @@ export function useChat() {
     }
   }
 
+  async function resumePersistedStreamsForChat(chatId: string) {
+    if (isGenerating.value) {
+      return
+    }
+
+    const chat = chatStore.currentChat
+    if (!chat || chat.id !== chatId) {
+      return
+    }
+
+    const pendingStates = pendingStreamResumeStates(chatId)
+    for (const storedState of pendingStates) {
+      if (isGenerating.value || chatStore.currentChat?.id !== chatId) {
+        return
+      }
+
+      const assistantMessage = chat.history.messages[storedState.assistantMessageId]
+      if (!assistantMessage || assistantMessage.role !== 'assistant' || assistantMessage.done || assistantMessage.error) {
+        clearStreamResumeState(chatId, storedState.assistantMessageId)
+        continue
+      }
+
+      requestController.value = new AbortController()
+      isGenerating.value = true
+      stoppedByUser.value = false
+      streamError.value = ''
+      activeAssistantId.value = assistantMessage.id
+      settlingStreamIds.add(assistantMessage.id)
+      chatStore.setStreaming(assistantMessage.id, true)
+
+      let streamId = storedState.streamId
+      let lastStreamSeq = -1
+      let resumeAttempt = 0
+      let pendingStreamError: Error | null = null
+
+      const rememberStreamEvent = (nextStreamId: string, nextSeq: number) => {
+        streamId = nextStreamId
+        lastStreamSeq = Math.max(lastStreamSeq, nextSeq)
+        saveStreamResumeState({
+          streamId,
+          lastSeq: lastStreamSeq,
+          chatId,
+          assistantMessageId: assistantMessage.id,
+        })
+      }
+
+      try {
+        cancelScheduledStreamFlush()
+        pendingStreamContent = ''
+        assistantMessage.content = ''
+        assistantMessage.error = null
+        assistantMessage.done = false
+        assistantMessage.usage = null
+        syncStreamMessageToCurrentChat(chatId, assistantMessage)
+        refreshVisibleMessagesIfCurrent(chatId)
+
+        let response = await chatApi.resumeStream(streamId, -1, requestController.value.signal)
+        while (true) {
+          pendingStreamError = null
+          await startStream(response, {
+            onStreamEvent(nextStreamId, nextSeq) {
+              rememberStreamEvent(nextStreamId, nextSeq)
+            },
+            onRouteSwitch() {
+              streamError.value = ''
+            },
+            onDelta(delta) {
+              applyStreamDelta(delta, assistantMessage, chatId)
+            },
+            onDone() {
+              cancelScheduledStreamFlush()
+              flushPendingStreamContent(assistantMessage, chatId)
+              finalizeAssistantMessageInChat(chat, assistantMessage.id, null)
+              clearStreamResumeState(chatId, assistantMessage.id)
+            },
+            onError(error) {
+              pendingStreamError = error
+            },
+          })
+
+          if (pendingStreamError && resumeAttempt < STREAM_RESUME_DELAYS.length && !stoppedByUser.value) {
+            const delay = STREAM_RESUME_DELAYS[resumeAttempt]
+            resumeAttempt += 1
+            await wait(delay)
+            response = await chatApi.resumeStream(streamId, lastStreamSeq, requestController.value?.signal)
+            continue
+          }
+
+          if (pendingStreamError) {
+            cancelScheduledStreamFlush()
+            flushPendingStreamContent(assistantMessage, chatId)
+            const message = '连接中断，可继续生成'
+            finalizeAssistantMessageInChat(chat, assistantMessage.id, message)
+            if (chatStore.currentChat?.id === chatId) {
+              streamError.value = message
+            }
+          }
+          break
+        }
+      } catch (error) {
+        if (!isAbortError(error) || !stoppedByUser.value) {
+          const message = getErrorMessage(error)
+          cancelScheduledStreamFlush()
+          flushPendingStreamContent(assistantMessage, chatId)
+          finalizeAssistantMessageInChat(chat, assistantMessage.id, message)
+          if (chatStore.currentChat?.id === chatId) {
+            streamError.value = message
+          }
+        }
+      } finally {
+        cancelScheduledStreamFlush()
+        flushPendingStreamContent(assistantMessage, chatId)
+        if (chatStore.currentChat?.id === chatId) {
+          isRetrievingKnowledge.value = false
+        }
+
+        const isActiveStream = activeAssistantId.value === assistantMessage.id
+        const assistantStillExists = Boolean(chat.history.messages[assistantMessage.id])
+
+        if (isActiveStream) {
+          activeAssistantId.value = null
+          requestController.value = null
+          isGenerating.value = false
+        }
+
+        chatStore.setStreaming(assistantMessage.id, false)
+        await saveChatSnapshotForChat(chat)
+        const modelId = assistantMessage.model ?? selectedModel.value?.id ?? chat.models[0] ?? ''
+        if (assistantStillExists && modelId && !chat.history.messages[assistantMessage.id]?.error) {
+          await completeChatTurnForChat(chat, modelId, assistantMessage.id)
+        }
+        if (chatStore.currentChat?.id === chatId) {
+          await refreshContextStatus()
+        }
+        settlingStreamIds.delete(assistantMessage.id)
+      }
+    }
+  }
+
   async function streamAssistantReply(userMessageId: string, assistantMessageId: string) {
     const chat = chatStore.currentChat
     if (!chat || !selectedModel.value) {
@@ -1154,126 +1469,72 @@ export function useChat() {
     activeAssistantId.value = assistantMessageId
     chatStore.setStreaming(assistantMessageId, true)
 
+    let streamId = ''
+    let lastStreamSeq = -1
+    let resumeAttempt = 0
+    let pendingStreamError: Error | null = null
+
+    const rememberStreamEvent = (nextStreamId: string, nextSeq: number) => {
+      streamId = nextStreamId
+      lastStreamSeq = Math.max(lastStreamSeq, nextSeq)
+      saveStreamResumeState({
+        streamId,
+        lastSeq: lastStreamSeq,
+        chatId: streamChatId,
+        assistantMessageId,
+      })
+    }
+
     try {
-      const response = await chatApi.sendMessage(request, requestController.value.signal)
-      await startStream(response, {
+      let response = await chatApi.sendMessage(request, requestController.value.signal)
+      while (true) {
+        pendingStreamError = null
+        await startStream(response, {
+          onStreamEvent(nextStreamId, nextSeq) {
+            rememberStreamEvent(nextStreamId, nextSeq)
+          },
+          onRouteSwitch() {
+            streamError.value = ''
+          },
         onDelta(delta) {
-          if (isMcpGenerationEvent(delta)) {
-            const previousInfo = assistantMessage.info ?? {}
-            if (delta.clear_card) {
-              const { mcp_image_generation: _removed, ...nextInfo } = previousInfo
-              assistantMessage.info = Object.keys(nextInfo).length > 0 ? nextInfo : undefined
-              syncStreamMessageToCurrentChat(streamChatId, assistantMessage)
-              refreshVisibleMessagesIfCurrent(streamChatId)
-              return
-            }
-
-            const archivedFile = normalizeChatFile(delta.archived_file)
-            if (archivedFile) {
-              assistantMessage.files = appendUniqueChatFile(assistantMessage.files, archivedFile)
-            }
-
-            assistantMessage.info = {
-              ...previousInfo,
-              mcp_image_generation: {
-                status: normalizeMcpGenerationStatus(delta),
-                category: delta.category,
-                media_type: delta.media_type ?? delta.mediaType ?? delta.category,
-                message: delta.error_message ?? delta.message,
-                serverId: delta.server_id,
-                serverName: delta.server_name,
-                toolName: delta.tool_name,
-                pollingToolName: delta.polling_tool_name,
-                arguments: delta.arguments,
-                result: delta.result,
-                task_ids: delta.task_ids,
-                taskIds: delta.taskIds,
-                pollCount: delta.poll_count && delta.poll_count > 0 ? delta.poll_count : undefined,
-                taskPending: delta.type === 'mcp_tool_result' && hasPendingGenerationTask(delta.result, mcpEventMediaType(delta)),
-                completed: delta.completed,
-                failed: delta.failed,
-                timedOut: delta.timed_out,
-                archivedFile: archivedFile ?? (previousInfo.mcp_image_generation as { archivedFile?: ChatFile } | undefined)?.archivedFile,
-              },
-            }
-            syncStreamMessageToCurrentChat(streamChatId, assistantMessage)
-            refreshVisibleMessagesIfCurrent(streamChatId)
-            return
-          }
-
-          if (isMcpToolEvent(delta)) {
-            const previousInfo = assistantMessage.info ?? {}
-            assistantMessage.info = {
-              ...previousInfo,
-              mcp_tool_call: {
-                status: delta.type === 'mcp_tool_start' ? 'running' : (delta.failed || delta.status === 'error') ? 'error' : 'done',
-                message: delta.message,
-                toolName: delta.tool_name,
-                result: delta.result,
-                completed: delta.type === 'mcp_tool_result',
-                failed: delta.failed || delta.status === 'error',
-                error_message: delta.error_message,
-              },
-            }
-            syncStreamMessageToCurrentChat(streamChatId, assistantMessage)
-            refreshVisibleMessagesIfCurrent(streamChatId)
-            return
-          }
-
-          if (delta.context_compression) {
-            compressionState.value = { ...delta.context_compression }
-            return
-          }
-
-          if (delta.context_status) {
-            contextStatus.value = { ...delta.context_status }
-            if (delta.context_status.compressed) {
-              compressionState.value = null
-            }
-            return
-          }
-
-          if (delta.knowledge_context) {
-            assistantMessage.info = {
-              ...(assistantMessage.info ?? {}),
-              knowledge_context: delta.knowledge_context,
-            }
-            syncStreamMessageToCurrentChat(streamChatId, assistantMessage)
-            isRetrievingKnowledge.value = false
-            return
-          }
-
-          const chunk = delta.choices?.[0]?.delta?.content
-          if (chunk) {
-            isRetrievingKnowledge.value = false
-            pendingStreamContent += chunk
-            scheduleStreamFlush(assistantMessage, streamChatId)
-          }
-
-          if (delta.usage) {
-            assistantMessage.usage = { ...delta.usage }
-            syncStreamMessageToCurrentChat(streamChatId, assistantMessage)
-          }
+          applyStreamDelta(delta, assistantMessage, streamChatId)
         },
         onDone() {
           cancelScheduledStreamFlush()
           flushPendingStreamContent(assistantMessage, streamChatId)
           finalizeAssistantMessageInChat(chat, assistantMessageId, null)
+          clearStreamResumeState(streamChatId, assistantMessageId)
         },
         onError(error) {
-          cancelScheduledStreamFlush()
-          flushPendingStreamContent(assistantMessage, streamChatId)
-          finalizeAssistantMessageInChat(chat, assistantMessageId, error.message)
-          if (chatStore.currentChat?.id === streamChatId) {
-            streamError.value = error.message
-          }
+          pendingStreamError = error
         },
       })
+
+        if (pendingStreamError && streamId && resumeAttempt < STREAM_RESUME_DELAYS.length && !stoppedByUser.value) {
+          const delay = STREAM_RESUME_DELAYS[resumeAttempt]
+          resumeAttempt += 1
+          await wait(delay)
+          response = await chatApi.resumeStream(streamId, lastStreamSeq, requestController.value?.signal)
+          continue
+        }
+
+        if (pendingStreamError) {
+          cancelScheduledStreamFlush()
+          flushPendingStreamContent(assistantMessage, streamChatId)
+          const message = streamId ? '连接中断，可继续生成' : pendingStreamError.message
+          finalizeAssistantMessageInChat(chat, assistantMessageId, message)
+          if (chatStore.currentChat?.id === streamChatId) {
+            streamError.value = message
+          }
+        }
+        break
+      }
 
       if (stoppedByUser.value) {
         cancelScheduledStreamFlush()
         flushPendingStreamContent(assistantMessage, streamChatId)
         finalizeAssistantMessageInChat(chat, assistantMessageId, null)
+        clearStreamResumeState(streamChatId, assistantMessageId)
       }
     } catch (error) {
       if (!isAbortError(error) || !stoppedByUser.value) {

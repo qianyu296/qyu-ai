@@ -2,6 +2,7 @@ import type {
   AddFileToKnowledgeRequest,
   CreateKnowledgeRelationRequest,
   CreateKnowledgeRequest,
+  FileRecord,
   KnowledgeChunkItem,
   KnowledgeBase,
   KnowledgeFile,
@@ -233,6 +234,10 @@ export const knowledgeApi = {
     }
   ): Promise<KnowledgeFile[] | { items: KnowledgeFile[] }> {
     return apiClient.get(`/knowledge/${id}/files`, params)
+  },
+
+  listAttachableFiles(id: string): Promise<FileRecord[]> {
+    return apiClient.get(`/knowledge/${id}/available-files`)
   },
 
   update(

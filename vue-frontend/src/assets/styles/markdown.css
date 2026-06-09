@@ -162,16 +162,34 @@
   white-space: pre;
 }
 
+.prose .markdown-table-block {
+  width: 100%;
+  max-width: 100%;
+  margin: 1.1rem 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border: 1px solid #e5e7eb;
+  border-radius: 0.7rem;
+  background: #ffffff;
+  box-shadow: 0 18px 60px rgb(31 41 55 / 0.045);
+}
+
+.dark .prose .markdown-table-block {
+  border-color: rgb(255 255 255 / 0.1);
+  background: #ffffff;
+}
+
 .prose table {
+  width: 100%;
+  min-width: 42rem;
+  table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
-  width: 100%;
-  margin: 1.1rem 0;
-  display: block;
-  overflow-x: auto;
   font-size: 0.9em;
-  border: 1px solid #e5e7eb;
-  border-radius: 0.75rem;
+}
+
+.prose thead {
+  background: #f8fafc;
 }
 
 .prose th,
@@ -179,30 +197,41 @@
   border: 0;
   border-right: 1px solid #e5e7eb;
   border-bottom: 1px solid #e5e7eb;
-  padding: 0.72rem 0.9rem;
+  padding: 0.78rem 0.95rem;
   text-align: left;
-  vertical-align: top;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 .prose th {
-  background: #f7f7f8;
-  color: #111827;
+  background: transparent;
+  color: #1f2937;
   font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .dark .prose th {
-  background: #f7f7f8;
-  color: #111827;
+  background: transparent;
+  color: #1f2937;
 }
 
 .prose td {
   background: #ffffff;
-  color: inherit;
+  color: #374151;
 }
 
 .dark .prose td {
   background: #ffffff;
-  color: #111827;
+  color: #374151;
+}
+
+.prose tbody tr:nth-child(even) td {
+  background: #fbfcfd;
+}
+
+.dark .prose tbody tr:nth-child(even) td {
+  background: #fbfcfd;
 }
 
 .prose tr:last-child th,

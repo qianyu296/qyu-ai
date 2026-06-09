@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import type { ApiError, MembershipPlan, MembershipUsage } from '@/types'
+import { membershipApi } from '@/api/membership'
 import { useMembershipStore } from '@/stores/membership'
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { toast } from 'vue-sonner'
 
 const membershipStore = useMembershipStore()
 const { locale } = useI18n()
 const loadError = ref('')
+const activationCodeInput = ref('')
+const isRedeemingCode = ref(false)
 
 const me = computed(() => membershipStore.me)
 const currentBenefits = computed(() => me.value?.benefits ?? null)
@@ -74,6 +78,28 @@ function modelScope(plan: MembershipPlan) {
   return ids.length ? ids.join('、') : '全部已启用模型'
 }
 
+async function redeemActivationCode() {
+  if (isRedeemingCode.value) {
+    return
+  }
+  const code = activationCodeInput.value.trim()
+  if (!code) {
+    toast.error('请输入激活码')
+    return
+  }
+  isRedeemingCode.value = true
+  try {
+    await membershipApi.redeemActivationCode(code)
+    activationCodeInput.value = ''
+    await membershipStore.loadMe(true)
+    toast.success('激活成功，会员权益已更新')
+  } catch (error) {
+    toast.error(getErrorMessage(error))
+  } finally {
+    isRedeemingCode.value = false
+  }
+}
+
 onMounted(() => {
   void membershipStore.loadMe(true)
     .then(() => {
@@ -104,6 +130,36 @@ onMounted(() => {
               {{ me?.expired ? '已过期' : `有效期至 ${formatDate(me?.expiresAt)}` }}
             </div>
           </div>
+        </div>
+      </section>
+
+      <section class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-800 dark:bg-gray-900">
+        <div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,28rem)] lg:items-end">
+          <div>
+            <div class="text-xs font-semibold uppercase tracking-[0.14em] text-emerald-600 dark:text-emerald-300">Activation Code</div>
+            <h2 class="mt-2 text-xl font-semibold text-gray-900 dark:text-gray-100">激活码充值</h2>
+            <p class="mt-2 max-w-2xl text-sm leading-6 text-gray-500 dark:text-gray-400">
+              输入管理员发放的会员激活码，系统会校验状态、有效期和使用情况，通过后立即更新当前会员权益。
+            </p>
+          </div>
+          <form class="flex flex-col gap-3 sm:flex-row" @submit.prevent="redeemActivationCode">
+            <label class="min-w-0 flex-1">
+              <span class="sr-only">激活码</span>
+              <input
+                v-model="activationCodeInput"
+                class="h-12 w-full rounded-xl border border-gray-300 bg-gray-50 px-4 font-mono text-sm uppercase tracking-[0.08em] text-gray-900 outline-none transition focus:border-emerald-500 focus:bg-white focus:ring-2 focus:ring-emerald-500/15 dark:border-gray-700 dark:bg-gray-950 dark:text-gray-100 dark:focus:bg-gray-950"
+                placeholder="输入激活码"
+                autocomplete="one-time-code"
+              />
+            </label>
+            <button
+              type="submit"
+              class="h-12 rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-emerald-500 dark:text-emerald-950 dark:hover:bg-emerald-400"
+              :disabled="isRedeemingCode"
+            >
+              {{ isRedeemingCode ? '激活中...' : '激活' }}
+            </button>
+          </form>
         </div>
       </section>
 

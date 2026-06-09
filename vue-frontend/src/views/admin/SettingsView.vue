@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { knowledgeApi } from '@/api/knowledge'
+import { fileApi } from '@/api/files'
 import { openaiApi, type OpenAiUpstreamItem } from '@/api/openai'
 import { systemApi } from '@/api/system'
 import AppSelect from '@/components/common/AppSelect.vue'
@@ -16,6 +17,7 @@ import type {
   VersionResponse,
 } from '@/types'
 import { useAuthStore } from '@/stores/auth'
+import { useBrandingStore } from '@/stores/branding'
 import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
@@ -45,7 +47,21 @@ type ToggleKey =
   | 'ENABLE_USER_WEBHOOKS'
   | 'ENABLE_USER_STATUS'
 
+type BrandingImageKey =
+  | 'APP_LOGO_URL'
+  | 'APP_FAVICON_URL'
+  | 'DEFAULT_USER_AVATAR_URL'
+  | 'DEFAULT_MODEL_AVATAR_URL'
+
+interface BrandingImageField {
+  key: BrandingImageKey
+  label: string
+  fallback: string
+  shape: 'rounded' | 'circle'
+}
+
 const authStore = useAuthStore()
+const brandingStore = useBrandingStore()
 const props = withDefaults(defineProps<{
   tab?: string
 }>(), {
@@ -60,7 +76,7 @@ const adminTabs: AdminTab[] = [
   { id: 'evaluations', label: 'adminSettings.tabs.evaluations', keywords: ['evaluations', 'feedback'], implemented: false },
   { id: 'integrations', label: 'adminSettings.tabs.integrations', keywords: ['integrations', 'tools'], implemented: true },
   { id: 'documents', label: 'adminSettings.tabs.documents', keywords: ['documents', 'rag', 'knowledge'], implemented: true },
-  { id: 'web', label: 'adminSettings.tabs.web', keywords: ['web', 'search'], implemented: false },
+  { id: 'web', label: 'adminSettings.tabs.web', keywords: ['web', 'search'], implemented: true },
   { id: 'code-execution', label: 'adminSettings.tabs.codeExecution', keywords: ['code', 'sandbox'], implemented: false },
   { id: 'interface', label: 'adminSettings.tabs.interface', keywords: ['interface', 'tasks', 'banners'], implemented: false },
   { id: 'audio', label: 'adminSettings.tabs.audio', keywords: ['audio', 'voice'], implemented: false },
@@ -80,6 +96,13 @@ const featureRows: Array<{ key: ToggleKey; label: string; note?: string }> = [
   { key: 'ENABLE_AUTOMATIONS', label: 'adminSettings.features.automations' },
   { key: 'ENABLE_USER_WEBHOOKS', label: 'adminSettings.features.userWebhooks' },
   { key: 'ENABLE_USER_STATUS', label: 'adminSettings.features.userStatus' },
+]
+
+const brandingImageFields: BrandingImageField[] = [
+  { key: 'APP_LOGO_URL', label: 'adminSettings.branding.appLogo', fallback: '/static/qyu-mark.svg', shape: 'rounded' },
+  { key: 'APP_FAVICON_URL', label: 'adminSettings.branding.favicon', fallback: '/static/favicon.png', shape: 'rounded' },
+  { key: 'DEFAULT_USER_AVATAR_URL', label: 'adminSettings.branding.defaultUserAvatar', fallback: '/static/qyu-user-avatar.svg', shape: 'circle' },
+  { key: 'DEFAULT_MODEL_AVATAR_URL', label: 'adminSettings.branding.defaultModelAvatar', fallback: '/static/favicon.png', shape: 'circle' },
 ]
 
 const isLoading = ref(true)
@@ -121,6 +144,11 @@ const mcpMetadataAiModels = ref<string[]>([])
 const isFetchingMcpMetadataAiModels = ref(false)
 const mcpMetadataAiModelError = ref('')
 const contentSectionRef = useTemplateRef<HTMLElement>('contentSectionRef')
+const brandingImageInputRef = useTemplateRef<HTMLInputElement>('brandingImageInputRef')
+const brandingUploadTarget = ref<BrandingImageKey | null>(null)
+const uploadingBrandingImageKey = ref<BrandingImageKey | null>(null)
+const brandingImageAcceptedTypes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml']
+const brandingImageMaxSize = 5 * 1024 * 1024
 
 function normalizeRetrievalConfig(payload?: Partial<RetrievalConfigResponse> | null): RetrievalConfigResponse {
   return {
@@ -158,6 +186,11 @@ function normalizeEmbeddingConfig(payload?: Partial<RetrievalEmbeddingConfigResp
 
 function createDefaultConfig(): AdminConfig {
   return {
+    APP_NAME: 'QYU.AI',
+    APP_LOGO_URL: '/static/qyu-mark.svg',
+    APP_FAVICON_URL: '/static/favicon.png',
+    DEFAULT_USER_AVATAR_URL: '/static/qyu-user-avatar.svg',
+    DEFAULT_MODEL_AVATAR_URL: '/static/favicon.png',
     SHOW_ADMIN_DETAILS: false,
     ADMIN_EMAIL: '',
     WEBUI_URL: '',
@@ -213,6 +246,14 @@ function createDefaultConfig(): AdminConfig {
     PYTHON_AI_GATEWAY_CONNECT_TIMEOUT_MS: 5000,
     PYTHON_AI_GATEWAY_READ_TIMEOUT_MS: 120000,
     PYTHON_AI_GATEWAY_MCP_AGENT_ENABLED: true,
+    WEB_SEARCH_ENABLED: false,
+    WEB_SEARCH_PROVIDER: 'tavily',
+    WEB_SEARCH_ENDPOINT: '',
+    WEB_SEARCH_API_KEY: '',
+    WEB_SEARCH_MAX_RESULTS: 5,
+    WEB_SEARCH_DEPTH: 'basic',
+    WEB_SEARCH_INCLUDE_RAW_CONTENT: false,
+    WEB_SEARCH_TIMEOUT_SECONDS: 20,
     MCP_METADATA_AI_ENABLED: false,
     MCP_METADATA_AI_MODE: 'upstream',
     MCP_METADATA_AI_UPSTREAM_ID: '',
@@ -235,12 +276,25 @@ function getErrorMessage(error: unknown) {
   return t('common.actionFailed')
 }
 
+function normalizeDefaultUserAvatarUrl(value: string | undefined) {
+  if (!value || value === '/static/favicon.png') {
+    return '/static/qyu-user-avatar.svg'
+  }
+
+  return value
+}
+
 function normalizeAdminConfig(payload?: Partial<AdminConfig> | null): AdminConfig {
   const defaults = createDefaultConfig()
 
   return {
     ...defaults,
     ...payload,
+    APP_NAME: payload?.APP_NAME ?? defaults.APP_NAME,
+    APP_LOGO_URL: payload?.APP_LOGO_URL ?? defaults.APP_LOGO_URL,
+    APP_FAVICON_URL: payload?.APP_FAVICON_URL ?? defaults.APP_FAVICON_URL,
+    DEFAULT_USER_AVATAR_URL: normalizeDefaultUserAvatarUrl(payload?.DEFAULT_USER_AVATAR_URL),
+    DEFAULT_MODEL_AVATAR_URL: payload?.DEFAULT_MODEL_AVATAR_URL ?? defaults.DEFAULT_MODEL_AVATAR_URL,
     ADMIN_EMAIL: payload?.ADMIN_EMAIL ?? '',
     WEBUI_URL: payload?.WEBUI_URL ?? '',
     API_KEYS_ALLOWED_ENDPOINTS: payload?.API_KEYS_ALLOWED_ENDPOINTS ?? '',
@@ -282,6 +336,14 @@ function normalizeAdminConfig(payload?: Partial<AdminConfig> | null): AdminConfi
     PYTHON_AI_GATEWAY_CONNECT_TIMEOUT_MS: payload?.PYTHON_AI_GATEWAY_CONNECT_TIMEOUT_MS ?? defaults.PYTHON_AI_GATEWAY_CONNECT_TIMEOUT_MS,
     PYTHON_AI_GATEWAY_READ_TIMEOUT_MS: payload?.PYTHON_AI_GATEWAY_READ_TIMEOUT_MS ?? defaults.PYTHON_AI_GATEWAY_READ_TIMEOUT_MS,
     PYTHON_AI_GATEWAY_MCP_AGENT_ENABLED: payload?.PYTHON_AI_GATEWAY_MCP_AGENT_ENABLED ?? defaults.PYTHON_AI_GATEWAY_MCP_AGENT_ENABLED,
+    WEB_SEARCH_ENABLED: payload?.WEB_SEARCH_ENABLED ?? defaults.WEB_SEARCH_ENABLED,
+    WEB_SEARCH_PROVIDER: payload?.WEB_SEARCH_PROVIDER ?? defaults.WEB_SEARCH_PROVIDER,
+    WEB_SEARCH_ENDPOINT: payload?.WEB_SEARCH_ENDPOINT ?? '',
+    WEB_SEARCH_API_KEY: payload?.WEB_SEARCH_API_KEY ?? '',
+    WEB_SEARCH_MAX_RESULTS: payload?.WEB_SEARCH_MAX_RESULTS ?? defaults.WEB_SEARCH_MAX_RESULTS,
+    WEB_SEARCH_DEPTH: payload?.WEB_SEARCH_DEPTH ?? defaults.WEB_SEARCH_DEPTH,
+    WEB_SEARCH_INCLUDE_RAW_CONTENT: payload?.WEB_SEARCH_INCLUDE_RAW_CONTENT ?? defaults.WEB_SEARCH_INCLUDE_RAW_CONTENT,
+    WEB_SEARCH_TIMEOUT_SECONDS: payload?.WEB_SEARCH_TIMEOUT_SECONDS ?? defaults.WEB_SEARCH_TIMEOUT_SECONDS,
     MCP_METADATA_AI_ENABLED: payload?.MCP_METADATA_AI_ENABLED ?? defaults.MCP_METADATA_AI_ENABLED,
     MCP_METADATA_AI_MODE: payload?.MCP_METADATA_AI_MODE ?? defaults.MCP_METADATA_AI_MODE,
     MCP_METADATA_AI_UPSTREAM_ID: payload?.MCP_METADATA_AI_UPSTREAM_ID ?? '',
@@ -299,12 +361,21 @@ function toNullableString(value: string | null) {
 function buildPayload() {
   return {
     ...form.value,
+    APP_NAME: form.value.APP_NAME?.trim() || 'QYU.AI',
+    APP_LOGO_URL: form.value.APP_LOGO_URL?.trim() || '/static/qyu-mark.svg',
+    APP_FAVICON_URL: form.value.APP_FAVICON_URL?.trim() || '/static/favicon.png',
+    DEFAULT_USER_AVATAR_URL: form.value.DEFAULT_USER_AVATAR_URL?.trim() || '/static/qyu-user-avatar.svg',
+    DEFAULT_MODEL_AVATAR_URL: form.value.DEFAULT_MODEL_AVATAR_URL?.trim() || '/static/favicon.png',
     ADMIN_EMAIL: toNullableString(form.value.ADMIN_EMAIL),
     PENDING_USER_OVERLAY_TITLE: toNullableString(form.value.PENDING_USER_OVERLAY_TITLE),
     PENDING_USER_OVERLAY_CONTENT: toNullableString(form.value.PENDING_USER_OVERLAY_CONTENT),
     RESPONSE_WATERMARK: toNullableString(form.value.RESPONSE_WATERMARK),
     PYTHON_AI_GATEWAY_BASE_URL: form.value.PYTHON_AI_GATEWAY_BASE_URL?.trim() || '',
     PYTHON_AI_GATEWAY_API_KEY: form.value.PYTHON_AI_GATEWAY_API_KEY?.trim() || '',
+    WEB_SEARCH_PROVIDER: form.value.WEB_SEARCH_PROVIDER || 'tavily',
+    WEB_SEARCH_ENDPOINT: form.value.WEB_SEARCH_ENDPOINT?.trim() || '',
+    WEB_SEARCH_API_KEY: form.value.WEB_SEARCH_API_KEY?.trim() || '',
+    WEB_SEARCH_DEPTH: form.value.WEB_SEARCH_DEPTH || 'basic',
     MCP_METADATA_AI_MODE: form.value.MCP_METADATA_AI_MODE === 'custom' ? 'custom' : 'upstream',
     MCP_METADATA_AI_UPSTREAM_ID: form.value.MCP_METADATA_AI_UPSTREAM_ID?.trim() || '',
     MCP_METADATA_AI_MODEL: form.value.MCP_METADATA_AI_MODEL?.trim() || '',
@@ -366,6 +437,19 @@ const retrievalProviderOptions = [
 const embeddingEngineOptions = [
   { label: 'OpenAI Compatible', value: 'openai' },
 ]
+
+const webSearchProviderOptions = [
+  { label: 'Tavily', value: 'tavily' },
+  { label: 'Brave Search', value: 'brave' },
+  { label: 'Exa', value: 'exa' },
+  { label: 'Serper', value: 'serper' },
+  { label: 'Custom HTTP', value: 'custom' },
+]
+
+const webSearchDepthOptions = computed(() => [
+  { label: t('adminSettings.web.depthBasic'), value: 'basic' },
+  { label: t('adminSettings.web.depthAdvanced'), value: 'advanced' },
+])
 
 const embeddingUpstreamOptions = computed(() => [
   { label: '跟随默认上游渠道', value: '' },
@@ -475,6 +559,76 @@ const showFolderLimit = computed(() => form.value.ENABLE_FOLDERS)
 const showAutomationLimits = computed(() => form.value.ENABLE_AUTOMATIONS)
 const showJwtWarning = computed(() => form.value.JWT_EXPIRES_IN === '-1')
 
+function getBrandingImageSrc(field: BrandingImageField) {
+  if (field.key === 'APP_LOGO_URL') {
+    return brandingStore.appLogoDisplayUrl
+  }
+  if (field.key === 'APP_FAVICON_URL') {
+    return brandingStore.faviconDisplayUrl
+  }
+  if (field.key === 'DEFAULT_USER_AVATAR_URL') {
+    return brandingStore.defaultUserAvatarDisplayUrl
+  }
+  return brandingStore.defaultModelAvatarDisplayUrl
+}
+
+function openBrandingImagePicker(key: BrandingImageKey) {
+  brandingUploadTarget.value = key
+  brandingImageInputRef.value?.click()
+}
+
+function resetBrandingImage(field: BrandingImageField) {
+  form.value[field.key] = field.fallback
+  brandingStore.applyAdminConfig(form.value)
+}
+
+function isValidBrandingImage(file: File) {
+  if (!brandingImageAcceptedTypes.includes(file.type)) {
+    toast.error(t('settings.account.avatarInvalidType'))
+    return false
+  }
+
+  if (file.size > brandingImageMaxSize) {
+    toast.error(t('settings.account.avatarTooLarge'))
+    return false
+  }
+
+  return true
+}
+
+async function handleBrandingImageChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  const target = brandingUploadTarget.value
+
+  if (!file || !target) {
+    input.value = ''
+    return
+  }
+
+  if (!isValidBrandingImage(file)) {
+    input.value = ''
+    return
+  }
+
+  uploadingBrandingImageKey.value = target
+  try {
+    const uploaded = await fileApi.upload(file, {
+      purpose: 'admin_branding',
+      branding_key: target,
+    })
+    form.value[target] = uploaded.url || `/api/v1/files/${encodeURIComponent(uploaded.id)}/content`
+    brandingStore.applyAdminConfig(form.value)
+    toast.success(t('adminSettings.branding.uploaded'))
+  } catch (error) {
+    toast.error(getErrorMessage(error))
+  } finally {
+    uploadingBrandingImageKey.value = null
+    brandingUploadTarget.value = null
+    input.value = ''
+  }
+}
+
 async function loadSettings() {
   isLoading.value = true
   loadError.value = ''
@@ -496,6 +650,7 @@ async function loadSettings() {
   }
 
   form.value = normalizeAdminConfig(configResult.value)
+  brandingStore.applyAdminConfig(form.value)
   version.value = versionResult.status === 'fulfilled' ? versionResult.value : null
   webhookUrl.value = webhookResult.status === 'fulfilled' ? webhookResult.value.url ?? '' : ''
   groups.value = groupsResult.status === 'fulfilled' ? groupsResult.value : []
@@ -624,6 +779,8 @@ async function saveSettings() {
     ])
 
     form.value = normalizeAdminConfig(configResponse)
+    brandingStore.applyAdminConfig(form.value)
+    void brandingStore.loadConfig().catch(() => undefined)
     webhookUrl.value = webhookResponse.url ?? ''
     toast.success(t('settings.messages.saved'))
   } catch (error) {
@@ -733,6 +890,91 @@ watch(
           @submit.prevent="saveSettings"
         >
           <div class="min-h-0 flex-1 space-y-8 overflow-y-auto pr-1">
+            <section>
+              <div class="mb-2.5 text-base font-medium text-gray-900 dark:text-gray-100">{{ t('adminSettings.branding.title') }}</div>
+              <hr class="border-gray-200 dark:border-gray-800" />
+
+              <div class="space-y-5 pt-3">
+                <label class="block">
+                  <span class="mb-2 block text-xs font-medium text-gray-900 dark:text-gray-100">{{ t('adminSettings.branding.appName') }}</span>
+                  <input
+                    v-model="form.APP_NAME"
+                    type="text"
+                    class="w-full rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5 text-sm outline-none transition hover:border-gray-300 focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/15 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-100 dark:focus:bg-gray-950"
+                    placeholder="QYU.AI"
+                  />
+                </label>
+
+                <input
+                  ref="brandingImageInputRef"
+                  type="file"
+                  class="hidden"
+                  accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml"
+                  @change="handleBrandingImageChange"
+                />
+
+                <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+                  <div
+                    v-for="field in brandingImageFields"
+                    :key="field.key"
+                    class="rounded-2xl border border-gray-200 bg-gray-50 p-4 dark:border-gray-800 dark:bg-gray-900/60"
+                  >
+                    <div class="flex items-start justify-between gap-3">
+                      <div class="min-w-0">
+                        <div class="truncate text-xs font-medium text-gray-900 dark:text-gray-100">{{ t(field.label) }}</div>
+                        <div class="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
+                          {{ t('adminSettings.branding.imageHint') }}
+                        </div>
+                      </div>
+                      <img
+                        :src="getBrandingImageSrc(field)"
+                        :alt="t(field.label)"
+                        class="h-12 w-12 shrink-0 border border-gray-200 bg-white object-cover dark:border-gray-800 dark:bg-gray-950"
+                        :class="field.shape === 'circle' ? 'rounded-full' : 'rounded-2xl'"
+                      />
+                    </div>
+
+                    <div class="mt-4 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        class="rounded-full border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:border-blue-500 hover:text-blue-600 disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-700 dark:bg-gray-950 dark:text-gray-200 dark:hover:border-blue-400 dark:hover:text-blue-300"
+                        :disabled="uploadingBrandingImageKey === field.key"
+                        @click="openBrandingImagePicker(field.key)"
+                      >
+                        {{ uploadingBrandingImageKey === field.key ? t('settings.processing') : t('adminSettings.branding.uploadImage') }}
+                      </button>
+                      <button
+                        type="button"
+                        class="rounded-full px-3 py-1.5 text-xs font-medium text-gray-500 transition hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100"
+                        @click="resetBrandingImage(field)"
+                      >
+                        {{ t('adminSettings.branding.resetDefault') }}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="rounded-2xl border border-gray-200 bg-white p-4 dark:border-gray-800 dark:bg-gray-950">
+                  <div class="text-xs font-medium text-gray-900 dark:text-gray-100">{{ t('adminSettings.branding.preview') }}</div>
+                  <div class="mt-4 flex items-center gap-3">
+                    <img
+                      :src="brandingStore.appLogoDisplayUrl"
+                      :alt="form.APP_NAME || 'QYU.AI'"
+                      class="h-12 w-12 rounded-2xl border border-gray-200 bg-white object-cover dark:border-gray-800 dark:bg-gray-950"
+                    />
+                    <div class="min-w-0">
+                      <div class="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">{{ form.APP_NAME || 'QYU.AI' }}</div>
+                      <div class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('adminSettings.branding.previewHint') }}</div>
+                    </div>
+                  </div>
+                </div>
+
+                <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">
+                  {{ t('adminSettings.branding.hint') }}
+                </p>
+              </div>
+            </section>
+
             <section>
               <div class="mb-2.5 text-base font-medium text-gray-900 dark:text-gray-100">{{ t('adminSettings.sections.general') }}</div>
               <hr class="border-gray-200 dark:border-gray-800" />
@@ -1356,7 +1598,7 @@ watch(
                     邮箱验证码注册
                   </h2>
                   <p class="mt-2 max-w-2xl text-sm leading-6 text-gray-600 dark:text-gray-300">
-                    开启后，新用户注册时必须先接收并填写邮箱验证码。这里配置的是 QYU.AI 后端发送验证码邮件使用的 SMTP 发件服务。
+                    开启后，新用户注册时必须先接收并填写邮箱验证码。这里配置的是 {{ brandingStore.appName }} 后端发送验证码邮件使用的 SMTP 发件服务。
                   </p>
                 </div>
 
@@ -1592,6 +1834,127 @@ watch(
                   {{ mcpMetadataAiModelError }}
                 </p>
               </div>
+            </section>
+          </div>
+
+          <div class="mt-6 flex justify-end pt-3">
+            <button
+              type="submit"
+              class="rounded-full bg-black px-4 py-2 text-sm font-medium text-white transition hover:bg-gray-900 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-white dark:text-black dark:hover:bg-gray-100"
+              :disabled="isSaving"
+            >
+              {{ isSaving ? t('common.saving') : t('common.save') }}
+            </button>
+          </div>
+        </form>
+
+        <form
+          v-else-if="selectedTab === 'web'"
+          class="flex h-full flex-col text-sm"
+          @submit.prevent="saveSettings"
+        >
+          <div class="min-h-0 flex-1 space-y-6 overflow-y-auto pr-1">
+            <section class="rounded-3xl border border-gray-200 bg-gray-50/80 p-5 dark:border-gray-800 dark:bg-gray-900/50">
+              <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                <div>
+                  <div class="text-base font-medium text-gray-900 dark:text-gray-100">{{ t('adminSettings.web.title') }}</div>
+                  <p class="mt-1 max-w-3xl text-xs leading-5 text-gray-500 dark:text-gray-400">
+                    {{ t('adminSettings.web.description') }}
+                  </p>
+                </div>
+                <label class="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-full bg-white px-3 py-2 text-xs font-medium text-gray-700 shadow-sm dark:bg-gray-950 dark:text-gray-200">
+                  <input v-model="form.WEB_SEARCH_ENABLED" type="checkbox" class="h-4 w-4" />
+                  {{ form.WEB_SEARCH_ENABLED ? t('adminSettings.web.enabled') : t('adminSettings.web.disabled') }}
+                </label>
+              </div>
+            </section>
+
+            <section class="grid gap-4 xl:grid-cols-[1.05fr_0.95fr]">
+              <div class="space-y-4 rounded-3xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-gray-950">
+                <div>
+                  <div class="text-sm font-medium text-gray-900 dark:text-gray-100">{{ t('adminSettings.web.providerSection') }}</div>
+                  <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">
+                    {{ t('adminSettings.web.providerHint') }}
+                  </p>
+                </div>
+
+                <div class="grid gap-4 md:grid-cols-2">
+                  <label class="block">
+                    <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">{{ t('adminSettings.web.provider') }}</div>
+                    <AppSelect v-model="form.WEB_SEARCH_PROVIDER" :options="webSearchProviderOptions" />
+                  </label>
+
+                  <label class="block">
+                    <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">{{ t('adminSettings.web.apiKey') }}</div>
+                    <input
+                      v-model="form.WEB_SEARCH_API_KEY"
+                      type="password"
+                      class="w-full rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5 text-sm outline-none transition placeholder:text-gray-400 hover:border-gray-300 focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/15 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-100 dark:focus:bg-gray-950"
+                      placeholder="tvly-..., BSA..., sk-..."
+                    />
+                  </label>
+
+                  <label class="block md:col-span-2">
+                    <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">{{ t('adminSettings.web.endpoint') }}</div>
+                    <input
+                      v-model="form.WEB_SEARCH_ENDPOINT"
+                      type="url"
+                      class="w-full rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5 text-sm outline-none transition placeholder:text-gray-400 hover:border-gray-300 focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/15 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-100 dark:focus:bg-gray-950"
+                      placeholder="https://api.tavily.com/search"
+                    />
+                    <p class="mt-2 text-xs leading-5 text-gray-500 dark:text-gray-400">
+                      {{ t('adminSettings.web.endpointHint') }}
+                    </p>
+                  </label>
+                </div>
+              </div>
+
+              <div class="space-y-4 rounded-3xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-gray-950">
+                <div>
+                  <div class="text-sm font-medium text-gray-900 dark:text-gray-100">{{ t('adminSettings.web.runtimeSection') }}</div>
+                  <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">
+                    {{ t('adminSettings.web.runtimeHint') }}
+                  </p>
+                </div>
+
+                <div class="grid gap-4 md:grid-cols-2">
+                  <label class="block">
+                    <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">{{ t('adminSettings.web.maxResults') }}</div>
+                    <input
+                      v-model="form.WEB_SEARCH_MAX_RESULTS"
+                      type="number"
+                      min="1"
+                      max="10"
+                      class="w-full rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5 text-sm outline-none transition hover:border-gray-300 focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/15 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-100 dark:focus:bg-gray-950"
+                    />
+                  </label>
+
+                  <label class="block">
+                    <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">{{ t('adminSettings.web.timeout') }}</div>
+                    <input
+                      v-model="form.WEB_SEARCH_TIMEOUT_SECONDS"
+                      type="number"
+                      min="3"
+                      max="60"
+                      class="w-full rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5 text-sm outline-none transition hover:border-gray-300 focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/15 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-100 dark:focus:bg-gray-950"
+                    />
+                  </label>
+
+                  <label class="block">
+                    <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">{{ t('adminSettings.web.depth') }}</div>
+                    <AppSelect v-model="form.WEB_SEARCH_DEPTH" :options="webSearchDepthOptions" />
+                  </label>
+
+                  <label class="flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl bg-gray-50 px-4 py-3 text-sm text-gray-700 dark:bg-gray-900 dark:text-gray-200">
+                    <input v-model="form.WEB_SEARCH_INCLUDE_RAW_CONTENT" type="checkbox" class="h-4 w-4" />
+                    {{ t('adminSettings.web.includeRawContent') }}
+                  </label>
+                </div>
+              </div>
+            </section>
+
+            <section class="rounded-3xl border border-dashed border-blue-200 bg-blue-50/70 p-5 text-xs leading-5 text-blue-900 dark:border-blue-900/70 dark:bg-blue-950/20 dark:text-blue-100">
+              {{ t('adminSettings.web.note') }}
             </section>
           </div>
 

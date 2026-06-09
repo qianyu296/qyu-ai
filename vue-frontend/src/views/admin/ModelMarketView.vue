@@ -27,7 +27,7 @@ onMounted(() => {
         </p>
       </div>
 
-      <ModelsView class="h-full" embedded readonly />
+      <ModelsView class="h-full" embedded />
     </main>
   </div>
 </template>

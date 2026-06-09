@@ -5,6 +5,7 @@ import { userApi } from '@/api/users'
 import AppSelect from '@/components/common/AppSelect.vue'
 import { useRedirectNavigation } from '@/composables/useRedirectNavigation'
 import { useAuthStore } from '@/stores/auth'
+import { useBrandingStore } from '@/stores/branding'
 import { type Theme, useUiStore } from '@/stores/ui'
 import type { ApiError, User, UserSettings } from '@/types'
 import { computed, onMounted, ref, watch } from 'vue'
@@ -23,6 +24,7 @@ const props = defineProps<{
 }>()
 
 const authStore = useAuthStore()
+const brandingStore = useBrandingStore()
 const uiStore = useUiStore()
 const { route, router, redirectTarget, closeToRedirect, pushWithCurrentRedirect, replaceWithCurrentRedirect } = useRedirectNavigation('/')
 const { t, locale } = useI18n()
@@ -1109,7 +1111,7 @@ onMounted(() => {
 
                 <div class="text-xs text-gray-400 dark:text-gray-500">
                   Copyright (c) {{ new Date().getFullYear() }}
-                  <span class="font-medium text-gray-500 dark:text-gray-400">QYU.AI</span>
+                  <span class="font-medium text-gray-500 dark:text-gray-400">{{ brandingStore.appName }}</span>
                 </div>
               </div>
             </template>

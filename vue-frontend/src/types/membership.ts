@@ -80,6 +80,49 @@ export interface MembershipUserUpdatePayload {
   reason?: string
 }
 
+export interface MembershipActivationCode {
+  id: string
+  code: string
+  planCode: string
+  planName: string
+  durationDays: number | null
+  status: string
+  codeExpiresAt: number | null
+  expired: boolean
+  usedByUserId: string | null
+  usedByEmail: string | null
+  usedAt: number | null
+  note: string | null
+  source: string | null
+  createdBy: string | null
+  updatedBy: string | null
+  createdAt: number | null
+  updatedAt: number | null
+}
+
+export interface MembershipActivationCodeGeneratePayload {
+  planCode: string
+  count: number
+  durationDays: number | null
+  codeExpiresAt: number | null
+  prefix?: string
+  note?: string
+}
+
+export interface MembershipActivationCodeUpdatePayload {
+  planCode: string
+  durationDays: number | null
+  status: string
+  codeExpiresAt: number | null
+  note?: string | null
+  reason?: string
+}
+
+export interface MembershipActivationCodeRedeemResult {
+  activationCode: MembershipActivationCode
+  membership: MembershipMe
+}
+
 export interface MembershipOrder {
   id: string
   userId: string

@@ -5,6 +5,7 @@ import { applyPromptCommandSelection, getPromptCommandQuery, normalizePromptComm
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import FileUpload from '@/components/common/FileUpload.vue'
 import { usePromptLibrary } from '@/composables/usePromptLibrary'
+import { useBrandingStore } from '@/stores/branding'
 import ModelSelector from './ModelSelector.vue'
 
 const model = defineModel<Model | null>('model', {
@@ -32,6 +33,7 @@ const emit = defineEmits<{
 }>()
 
 const { activePrompts, isLoading: isPromptLoading, loadPrompts } = usePromptLibrary()
+const brandingStore = useBrandingStore()
 
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const inputText = ref('')
@@ -41,6 +43,7 @@ const isAttachmentListExpanded = ref(false)
 const previewImage = ref<ChatFile | null>(null)
 const previewSourceIndex = ref(0)
 const previewLoadFailed = ref(false)
+const messagePlaceholder = computed(() => `Message ${brandingStore.appName}, or type / for Prompts`)
 
 function estimateTextTokens(text: string) {
   if (!text) {
@@ -638,7 +641,7 @@ onMounted(() => {
             :class="promptCommandMatch
               ? 'relative z-20 text-transparent caret-gray-900 selection:bg-blue-200 dark:caret-gray-100 dark:selection:bg-blue-900/60'
               : ''"
-            placeholder="Message QYU.AI, or type / for Prompts"
+            :placeholder="messagePlaceholder"
             @keydown="handleKeydown"
           ></textarea>
         </div>

@@ -297,6 +297,13 @@ export interface ChatCompletionRequest {
 
 export interface StreamDelta {
   type?: 'mcp_tool_start' | 'mcp_tool_result' | string
+  stream_id?: string
+  stream_seq?: number
+  chat_id?: string
+  assistant_message_id?: string
+  from_upstream_id?: string
+  to_upstream_id?: string
+  attempt?: number
   category?: string
   media_type?: string
   mediaType?: string

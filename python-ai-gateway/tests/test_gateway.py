@@ -1929,6 +1929,120 @@ def test_langchain_mcp_agent_calls_mcp_tool(monkeypatch: pytest.MonkeyPatch, tmp
     assert payload["choices"][0]["message"]["role"] == "assistant"
 
 
+def test_langchain_mcp_agent_converts_pseudo_function_text_to_tool_call(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from langchain_core.messages import AIMessage
+
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services import mcp_agent
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    config_path = tmp_path / "mcp_config.json"
+    config_path.write_text('{"mcpServers":{"search":{}}}', encoding="utf-8")
+    tool_calls = []
+
+    class SearchTool:
+        name = "search_web_search"
+        mcp_name = "web_search"
+        description = "[search] web search"
+
+        def to_openai_tool(self):
+            return {
+                "type": "function",
+                "function": {
+                    "name": self.name,
+                    "description": self.description,
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}, "count": {"type": "integer"}},
+                    },
+                },
+            }
+
+        async def ainvoke(self, arguments):
+            tool_calls.append(arguments)
+            return '{"items":[{"title":"ok"}]}'
+
+    class FakeManager:
+        def __init__(self, path):
+            self.path = path
+            self.tools = [SearchTool()]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    class FakeBoundModel:
+        def __init__(self):
+            self.calls = 0
+
+        async def ainvoke(self, messages):
+            self.calls += 1
+            if self.calls == 1:
+                return AIMessage(
+                    content="<function=web-search>\n<parameter=query>2026年6月8日 今日新闻\n<parameter=count>5"
+                )
+            assert any(getattr(message, "content", "") == '{"items":[{"title":"ok"}]}' for message in messages)
+            return AIMessage(content="搜索完成")
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def bind_tools(self, tools):
+            return FakeBoundModel()
+
+    monkeypatch.setattr(mcp_agent, "McpConnectionManager", FakeManager)
+    monkeypatch.setattr(mcp_agent, "ChatOpenAI", FakeChatOpenAI)
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "gpt-test",
+            "base_url": "https://example.com",
+            "api_key": "sk-test",
+            "messages": [{"role": "user", "content": "搜一下今天新闻"}],
+        }
+    )
+
+    response = asyncio.run(
+        LangChainMcpAgent(
+            Settings(engine="langchain", mcp_agent_enabled=True, mcp_config_path=str(config_path), max_tool_rounds=3)
+        ).complete_chat(request)
+    )
+
+    assert response["choices"][0]["message"]["content"] == "搜索完成"
+    assert tool_calls == [{"query": "2026年6月8日 今日新闻", "count": 5}]
+
+
+def test_enabled_default_web_search_routes_to_tool_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.api.v1.chat_completions import _should_route_to_mcp_agent
+    from app.core.config import get_settings
+    from app.schemas.chat import ChatCompletionRequest
+
+    monkeypatch.setenv("AI_GATEWAY_ENGINE", "langchain")
+    monkeypatch.setenv("AI_GATEWAY_MCP_AGENT_ENABLED", "false")
+    get_settings.cache_clear()
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "gpt-test",
+            "base_url": "https://example.com",
+            "api_key": "sk-test",
+            "messages": [{"role": "user", "content": "今天有什么新闻"}],
+            "web_search_config": {
+                "enabled": True,
+                "provider": "tavily",
+                "api_key": "tvly-test",
+                "max_results": 5,
+            },
+        }
+    )
+
+    assert _should_route_to_mcp_agent(request) is True
+
+
 def test_langchain_mcp_agent_hides_url_to_base64_from_model_tools(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     from langchain_core.messages import AIMessage
 
@@ -3114,6 +3228,102 @@ def test_langchain_mcp_agent_stream_executes_tool_calls(monkeypatch: pytest.Monk
     assert "data: [DONE]" in body
 
 
+def test_langchain_mcp_agent_stream_converts_pseudo_function_text_without_leaking_tags(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from langchain_core.messages import AIMessageChunk
+
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services import mcp_agent
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    config_path = tmp_path / "mcp_config.json"
+    config_path.write_text('{"mcpServers":{"search":{}}}', encoding="utf-8")
+    tool_calls = []
+
+    class SearchTool:
+        name = "search_web_search"
+        mcp_name = "web_search"
+        description = "[search] web search"
+        input_schema = {"type": "object", "properties": {"query": {"type": "string"}, "count": {"type": "integer"}}}
+
+        def to_openai_tool(self):
+            return {
+                "type": "function",
+                "function": {
+                    "name": self.name,
+                    "description": self.description,
+                    "parameters": self.input_schema,
+                },
+            }
+
+        async def ainvoke(self, arguments):
+            tool_calls.append(arguments)
+            return '{"items":[{"title":"ok"}]}'
+
+    class FakeManager:
+        def __init__(self, path):
+            self.path = path
+            self.tools = [SearchTool()]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    class FakeBoundModel:
+        def __init__(self):
+            self.calls = 0
+
+        async def astream(self, messages):
+            self.calls += 1
+            if self.calls == 1:
+                yield AIMessageChunk(content="<function=web-search>\n")
+                yield AIMessageChunk(content="<parameter=query>2026年6月8日 今日新闻\n")
+                yield AIMessageChunk(content="<parameter=count>5")
+                return
+            assert any(getattr(message, "content", "") == '{"items":[{"title":"ok"}]}' for message in messages)
+            yield AIMessageChunk(content="搜索完成")
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.bound = FakeBoundModel()
+
+        def bind_tools(self, tools):
+            return self.bound
+
+    monkeypatch.setattr(mcp_agent, "McpConnectionManager", FakeManager)
+    monkeypatch.setattr(mcp_agent, "ChatOpenAI", FakeChatOpenAI)
+
+    settings = Settings(engine="langchain", mcp_agent_enabled=True, mcp_config_path=str(config_path), max_tool_rounds=3)
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "gpt-test",
+            "base_url": "https://example.com",
+            "api_key": "sk-test",
+            "messages": [{"role": "user", "content": "搜一下今天新闻"}],
+            "stream": True,
+        }
+    )
+
+    async def read_stream() -> str:
+        chunks = []
+        async for chunk in LangChainMcpAgent(settings).stream_chat_completion(request):
+            chunks.append(chunk)
+        return "".join(chunks)
+
+    body = asyncio.run(read_stream())
+
+    assert "<function=" not in body
+    assert "<parameter=" not in body
+    assert '"content": "搜索完成"' in body
+    assert '"type": "mcp_tool_start"' in body
+    assert '"type": "mcp_tool_result"' in body
+    assert tool_calls == [{"query": "2026年6月8日 今日新闻", "count": 5}]
+    assert "data: [DONE]" in body
+
+
 def test_langchain_mcp_agent_preserves_task_id_when_tool_rounds_exhaust(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     from langchain_core.messages import AIMessage
 
@@ -3868,8 +4078,8 @@ def test_completed_image_task_message_omits_thumbnail_urls() -> None:
           "status": "success",
           "data": [
             {
-              "url": "http://43.131.240.216:1456/images/2026/05/30/original.png",
-              "thumbnail_url": "http://43.131.240.216:1456/image-thumbnails/2026/05/30/thumb.png"
+              "url": "https://example.com/images/2026/05/30/original.png",
+              "thumbnail_url": "https://example.com/image-thumbnails/2026/05/30/thumb.png"
             }
           ]
         }
@@ -3883,7 +4093,7 @@ def test_completed_image_task_message_omits_thumbnail_urls() -> None:
 
     message = agent._completed_async_task_message(states)
 
-    assert "http://43.131.240.216:1456/images/2026/05/30/original.png" in message
+    assert "https://example.com/images/2026/05/30/original.png" in message
     assert "image-thumbnails" not in message
     assert "thumb.png" not in message
 
@@ -4049,6 +4259,183 @@ def test_langchain_chat_client_adds_image_files_to_last_user_message() -> None:
         {"type": "text", "text": "识别图片"},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}},
     ]
+
+
+def test_langchain_chat_client_stream_returns_error_sse_when_upstream_closes(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services.langchain_chat_client import LangChainChatClient
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        async def astream(self, messages):
+            raise RuntimeError("EOF reached while reading")
+            yield
+
+    monkeypatch.setattr("langchain_openai.ChatOpenAI", FakeChatOpenAI)
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "real-model",
+            "base_url": "https://vendor.example.com/v1",
+            "api_key": "sk-vendor",
+            "messages": [{"role": "user", "content": "hello"}],
+            "stream": True,
+        }
+    )
+
+    async def read_stream() -> str:
+        chunks = []
+        async for chunk in LangChainChatClient(Settings()).stream_chat_completion(request):
+            chunks.append(chunk)
+        return "".join(chunks)
+
+    body = asyncio.run(read_stream())
+
+    assert '"type": "upstream_stream_error"' in body
+    assert "missing 2 required positional arguments" not in body
+    assert "data: [DONE]" in body
+
+
+def test_langchain_chat_client_stream_switches_failover_candidate(monkeypatch: pytest.MonkeyPatch) -> None:
+    from langchain_core.messages import AIMessageChunk
+
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services.langchain_chat_client import LangChainChatClient
+
+    class FakeChatOpenAI:
+        instances = []
+
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            FakeChatOpenAI.instances.append(self)
+
+        async def astream(self, messages):
+            if len(FakeChatOpenAI.instances) == 1:
+                raise RuntimeError("EOF reached while reading")
+            yield AIMessageChunk(content="fallback ok")
+
+    monkeypatch.setattr("langchain_openai.ChatOpenAI", FakeChatOpenAI)
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "logical-model",
+            "base_url": "https://bad.example.com/v1",
+            "api_key": "sk-bad",
+            "messages": [{"role": "user", "content": "hello"}],
+            "stream": True,
+            "upstream_failover": {
+                "enabled": True,
+                "max_attempts": 2,
+                "current": "bad",
+                "candidates": [
+                    {
+                        "upstream_id": "bad",
+                        "model": "real-model",
+                        "base_url": "https://bad.example.com/v1",
+                        "api_key": "sk-bad",
+                    },
+                    {
+                        "upstream_id": "good",
+                        "model": "real-model",
+                        "base_url": "https://good.example.com/v1",
+                        "api_key": "sk-good",
+                    },
+                ],
+            },
+        }
+    )
+
+    async def read_stream() -> str:
+        chunks = []
+        async for chunk in LangChainChatClient(Settings()).stream_chat_completion(request):
+            chunks.append(chunk)
+        return "".join(chunks)
+
+    body = asyncio.run(read_stream())
+
+    assert len(FakeChatOpenAI.instances) == 2
+    assert FakeChatOpenAI.instances[0].kwargs["base_url"] == "https://bad.example.com/v1"
+    assert FakeChatOpenAI.instances[1].kwargs["base_url"] == "https://good.example.com/v1"
+    assert '"type": "stream_route_switch"' in body
+    assert '"from_upstream_id": "bad"' in body
+    assert '"to_upstream_id": "good"' in body
+    assert '"content": "fallback ok"' in body
+    assert "data: [DONE]" in body
+
+
+def test_langchain_chat_client_stream_continues_after_partial_failover(monkeypatch: pytest.MonkeyPatch) -> None:
+    from langchain_core.messages import AIMessageChunk
+
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services.langchain_chat_client import LangChainChatClient
+
+    seen_messages = []
+
+    class FakeChatOpenAI:
+        instances = []
+
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            FakeChatOpenAI.instances.append(self)
+
+        async def astream(self, messages):
+            seen_messages.append(messages)
+            if len(FakeChatOpenAI.instances) == 1:
+                yield AIMessageChunk(content="partial text")
+                raise RuntimeError("EOF reached while reading")
+            assert any(message.get("role") == "assistant" and message.get("content") == "partial text" for message in messages)
+            yield AIMessageChunk(content=" continuation")
+
+    monkeypatch.setattr("langchain_openai.ChatOpenAI", FakeChatOpenAI)
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "logical-model",
+            "base_url": "https://bad.example.com/v1",
+            "api_key": "sk-bad",
+            "messages": [{"role": "user", "content": "hello"}],
+            "stream": True,
+            "upstream_failover": {
+                "enabled": True,
+                "max_attempts": 2,
+                "current": "bad",
+                "candidates": [
+                    {
+                        "upstream_id": "bad",
+                        "model": "real-model",
+                        "base_url": "https://bad.example.com/v1",
+                        "api_key": "sk-bad",
+                    },
+                    {
+                        "upstream_id": "good",
+                        "model": "real-model",
+                        "base_url": "https://good.example.com/v1",
+                        "api_key": "sk-good",
+                    },
+                ],
+            },
+        }
+    )
+
+    async def read_stream() -> str:
+        chunks = []
+        async for chunk in LangChainChatClient(Settings()).stream_chat_completion(request):
+            chunks.append(chunk)
+        return "".join(chunks)
+
+    body = asyncio.run(read_stream())
+
+    assert len(seen_messages) == 2
+    assert '"type": "stream_route_switch"' in body
+    assert '"content": "partial text"' in body
+    assert '"content": " continuation"' in body
+    assert "'dict' object has no attribute 'model_dump'" not in body
+    assert "data: [DONE]" in body
 
 
 def test_openai_compatible_client_uses_responses_endpoint() -> None:
@@ -4440,6 +4827,96 @@ def test_responses_mcp_agent_calls_mcp_tool(monkeypatch: pytest.MonkeyPatch, tmp
     assert len(calls) == 2
 
 
+def test_responses_mcp_agent_converts_pseudo_function_text_to_tool_call(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services import mcp_agent
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    config_path = tmp_path / "mcp_config.json"
+    config_path.write_text('{"mcpServers":{"search":{}}}', encoding="utf-8")
+    tool_calls = []
+
+    class SearchTool:
+        name = "search_web_search"
+        mcp_name = "web_search"
+        description = "[search] web search"
+        input_schema = {"type": "object", "properties": {"query": {"type": "string"}, "count": {"type": "integer"}}}
+
+        def to_responses_tool(self):
+            return {
+                "type": "function",
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.input_schema,
+            }
+
+        async def ainvoke(self, arguments):
+            tool_calls.append(arguments)
+            return '{"items":[{"title":"ok"}]}'
+
+    class FakeManager:
+        def __init__(self, path):
+            self.path = path
+            self.tools = [SearchTool()]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    calls = []
+
+    async def fake_post_responses(self, request, input_items, tools):
+        calls.append(list(input_items))
+        if len(calls) == 1:
+            return {
+                "id": "resp_1",
+                "model": "real-model",
+                "output_text": "<function=web-search>\n<parameter=query>2026年6月8日 今日新闻\n<parameter=count>5",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [
+                            {
+                                "type": "output_text",
+                                "text": "<function=web-search>\n<parameter=query>2026年6月8日 今日新闻\n<parameter=count>5",
+                            }
+                        ],
+                    }
+                ],
+            }
+        assert any(item.get("type") == "function_call_output" and item.get("output") == '{"items":[{"title":"ok"}]}' for item in input_items)
+        return {
+            "id": "resp_2",
+            "model": "real-model",
+            "output_text": "搜索完成",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": "搜索完成"}]}],
+        }
+
+    monkeypatch.setattr(mcp_agent, "McpConnectionManager", FakeManager)
+    monkeypatch.setattr(LangChainMcpAgent, "_post_responses", fake_post_responses)
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "logical-model",
+            "base_url": "https://vendor.example.com/v1",
+            "api_key": "sk-vendor",
+            "endpoint": "/v1/responses",
+            "messages": [{"role": "user", "content": "搜一下今天新闻"}],
+        }
+    )
+
+    response = asyncio.run(
+        LangChainMcpAgent(Settings(engine="langchain", mcp_agent_enabled=True, mcp_config_path=str(config_path))).complete_chat(request)
+    )
+
+    assert response["choices"][0]["message"]["content"] == "搜索完成"
+    assert tool_calls == [{"query": "2026年6月8日 今日新闻", "count": 5}]
+    assert len(calls) == 2
+
+
 def test_responses_mcp_agent_gives_model_tool_context(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     from app.core.config import Settings
     from app.schemas.chat import ChatCompletionRequest
@@ -4682,6 +5159,108 @@ def test_responses_mcp_agent_stream_emits_mcp_image_events(monkeypatch: pytest.M
     assert '"status": "pending"' in body
     assert '"poll_count": 0' in body
     assert "mcp-generate-test" in body
+    assert "data: [DONE]" in body
+
+
+def test_responses_mcp_agent_stream_converts_pseudo_function_text_without_leaking_tags(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from app.core.config import Settings
+    from app.schemas.chat import ChatCompletionRequest
+    from app.services import mcp_agent
+    from app.services.mcp_agent import LangChainMcpAgent
+
+    config_path = tmp_path / "mcp_config.json"
+    config_path.write_text('{"mcpServers":{"search":{}}}', encoding="utf-8")
+    tool_calls = []
+
+    class SearchTool:
+        name = "search_web_search"
+        mcp_name = "web_search"
+        description = "[search] web search"
+        input_schema = {"type": "object", "properties": {"query": {"type": "string"}, "count": {"type": "integer"}}}
+
+        def to_responses_tool(self):
+            return {
+                "type": "function",
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.input_schema,
+            }
+
+        async def ainvoke(self, arguments):
+            tool_calls.append(arguments)
+            return '{"items":[{"title":"ok"}]}'
+
+    class FakeManager:
+        def __init__(self, path):
+            self.path = path
+            self.tools = [SearchTool()]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    calls = []
+
+    async def fake_post_responses(self, request, input_items, tools):
+        calls.append(list(input_items))
+        if len(calls) == 1:
+            return {
+                "id": "resp_1",
+                "model": "real-model",
+                "output_text": "<function=web-search>\n<parameter=query>2026年6月8日 今日新闻\n<parameter=count>5",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [
+                            {
+                                "type": "output_text",
+                                "text": "<function=web-search>\n<parameter=query>2026年6月8日 今日新闻\n<parameter=count>5",
+                            }
+                        ],
+                    }
+                ],
+            }
+        assert any(item.get("type") == "function_call_output" and item.get("output") == '{"items":[{"title":"ok"}]}' for item in input_items)
+        return {
+            "id": "resp_2",
+            "model": "real-model",
+            "output_text": "搜索完成",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": "搜索完成"}]}],
+        }
+
+    monkeypatch.setattr(mcp_agent, "McpConnectionManager", FakeManager)
+    monkeypatch.setattr(LangChainMcpAgent, "_post_responses", fake_post_responses)
+
+    request = ChatCompletionRequest.model_validate(
+        {
+            "model": "logical-model",
+            "base_url": "https://vendor.example.com/v1",
+            "api_key": "sk-vendor",
+            "endpoint": "/v1/responses",
+            "messages": [{"role": "user", "content": "搜一下今天新闻"}],
+            "stream": True,
+        }
+    )
+
+    async def read_stream() -> str:
+        chunks = []
+        async for chunk in LangChainMcpAgent(
+            Settings(engine="langchain", mcp_agent_enabled=True, mcp_config_path=str(config_path), max_tool_rounds=3)
+        ).stream_chat_completion(request):
+            chunks.append(chunk)
+        return "".join(chunks)
+
+    body = asyncio.run(read_stream())
+
+    assert "<function=" not in body
+    assert "<parameter=" not in body
+    assert '"content": "搜索完成"' in body
+    assert '"type": "mcp_tool_start"' in body
+    assert '"type": "mcp_tool_result"' in body
+    assert tool_calls == [{"query": "2026年6月8日 今日新闻", "count": 5}]
+    assert len(calls) == 2
     assert "data: [DONE]" in body
 
 

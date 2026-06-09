@@ -4,12 +4,14 @@ import AuthGateModal from '@/components/auth/AuthGateModal.vue'
 import AppDialogHost from '@/components/common/AppDialogHost.vue'
 import { useAuthGateStore } from '@/stores/authGate'
 import { useAuthStore } from '@/stores/auth'
+import { useBrandingStore } from '@/stores/branding'
 import { onMounted, watch } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { Toaster } from 'vue-sonner'
 
 const authStore = useAuthStore()
 const authGate = useAuthGateStore()
+const brandingStore = useBrandingStore()
 const route = useRoute()
 const router = useRouter()
 const adminHomeRoute = { name: 'AdminSettings' as const, params: { tab: 'general' } }
@@ -21,6 +23,7 @@ function removeSplashScreen() {
 }
 
 onMounted(async () => {
+  void brandingStore.loadConfig().catch(() => undefined)
   authStore.restoreAuth()
   removeSplashScreen()
 

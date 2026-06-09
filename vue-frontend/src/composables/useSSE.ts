@@ -5,6 +5,8 @@ interface StreamCallbacks {
   onDelta: (delta: StreamDelta, raw: string) => void
   onDone: () => void
   onError: (error: Error) => void
+  onStreamEvent?: (streamId: string, streamSeq: number, delta: StreamDelta) => void
+  onRouteSwitch?: (delta: StreamDelta) => void
 }
 
 function getStreamErrorMessage(delta: StreamDelta) {
@@ -45,7 +47,7 @@ export function useSSE() {
 
         if (done) {
           if (!stoppedManually && !hasCompleted) {
-            callbacks.onDone()
+            callbacks.onError(new Error('连接中断，未收到完成标记'))
           }
           break
         }
@@ -77,6 +79,14 @@ export function useSSE() {
 
           try {
             const parsed = JSON.parse(raw) as StreamDelta
+            const streamId = typeof parsed.stream_id === 'string' ? parsed.stream_id : ''
+            const streamSeq = typeof parsed.stream_seq === 'number' ? parsed.stream_seq : -1
+            if (streamId && streamSeq >= 0) {
+              callbacks.onStreamEvent?.(streamId, streamSeq, parsed)
+            }
+            if (parsed.type === 'stream_route_switch') {
+              callbacks.onRouteSwitch?.(parsed)
+            }
             const streamErrorMessage = getStreamErrorMessage(parsed)
             if (streamErrorMessage) {
               hasCompleted = true

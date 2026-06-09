@@ -168,12 +168,14 @@ onMounted(() => {
   overflow-wrap: anywhere;
 }
 
-:deep(.markdown-renderer table) {
-  display: block;
+:deep(.markdown-renderer .markdown-table-block) {
   width: 100%;
   max-width: 100%;
   overflow-x: auto;
-  border-collapse: collapse;
+}
+
+:deep(.markdown-renderer table) {
+  width: 100%;
 }
 
 :deep(.markdown-renderer pre) {

@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 import asyncio
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import os
@@ -25,6 +25,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from app.core.config import Settings
 from app.schemas.chat import ChatCompletionRequest
 from app.services.errors import GatewayError
+from app.services.upstream_failover import CONTINUE_PROMPT, failover_candidates, is_recoverable_stream_error, request_for_candidate, route_switch_event, trim_overlap
 from app.services.upstream_routing import request_extra, request_uses_responses_api, require_request_api_key, require_request_v1_base_url
 
 
@@ -94,6 +95,10 @@ JSON_SCHEMA_TYPE_ALIASES = {
     "none": "null",
     "null": "null",
 }
+PSEUDO_FUNCTION_RE = re.compile(r"^\s*<function=([^>\n]+)>\s*$", re.IGNORECASE)
+PSEUDO_PARAMETER_RE = re.compile(r"^\s*<parameter=([^>\n]+)>(.*)$", re.IGNORECASE)
+IMAGE_MEMBERSHIP_BLOCK_MESSAGE = "当前账号没有图像生成会员权益，无法使用已安装的 MCP 图像生成工具。请充值或升级会员后再使用。"
+IMAGE_MEMBERSHIP_BLOCK_TOOL_NAME = "membership_required_image_generation"
 
 DEFAULT_MCP_AGENT_PROMPT = (
     "你是一个能调用 MCP 工具的 AI 助手。需要外部能力时优先调用可用工具；"
@@ -110,6 +115,8 @@ DEFAULT_MCP_AGENT_PROMPT = (
     "情况一：用户明确要求生成新图片时→调用 generate_image 生成新图片。\n"
     "情况二：用户要求编辑已有图片，但没有提供图片 URL 或上传图片时→直接告诉用户需要先上传或提供要编辑的图片，不要调用 edit_image 或 generate_image 代替编辑。\n"
     "情况三：用户提供了图片 URL 或上传了图片时→编辑已有图片（见下方编辑步骤），不允许调用 generate_image。处理过程无需告知用户技术细节。\n"
+    "如果工具清单中出现 membership_required_image_generation，表示用户已安装图像生成/编辑 MCP 工具，但当前会员权益不允许使用；"
+    "遇到任何需要图像生成或图像编辑能力的请求时，必须调用该工具并把工具返回的会员提示直接告知用户，不要改用 Web 搜索或提供素材链接替代。\n"
     "对于异步图像任务，提交任务后必须使用任务查询工具获取结果；如果已返回图片 URL，就直接基于 URL 回答。"
     "编辑图片时，直接调用 edit_image 类工具。"
     "图片数据来源：如果请求附件里包含已内联图片数据，网关会自动附加到工具参数，直接调用即可；"
@@ -123,14 +130,36 @@ DEFAULT_MCP_AGENT_PROMPT = (
 )
 
 
+FIXED_TIMEZONE_FALLBACKS = {
+    "UTC": timezone.utc,
+    "Etc/UTC": timezone.utc,
+    "Asia/Shanghai": timezone(timedelta(hours=8), "CST"),
+    "Asia/Singapore": timezone(timedelta(hours=8), "SGT"),
+    "Asia/Tokyo": timezone(timedelta(hours=9), "JST"),
+    "Asia/Seoul": timezone(timedelta(hours=9), "KST"),
+    "Europe/London": timezone.utc,
+    "Europe/Paris": timezone(timedelta(hours=1), "CET"),
+    "Europe/Berlin": timezone(timedelta(hours=1), "CET"),
+    "America/New_York": timezone(timedelta(hours=-5), "EST"),
+    "America/Chicago": timezone(timedelta(hours=-6), "CST"),
+    "America/Los_Angeles": timezone(timedelta(hours=-8), "PST"),
+}
+
+
+def _safe_zoneinfo(timezone_name: str):
+    try:
+        return timezone_name, ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError:
+        fallback = FIXED_TIMEZONE_FALLBACKS.get(timezone_name)
+        if fallback is not None:
+            return timezone_name, fallback
+        return "Asia/Shanghai", FIXED_TIMEZONE_FALLBACKS["Asia/Shanghai"]
+
+
 def _runtime_context_prompt(settings: Settings) -> str:
     timezone_name = (getattr(settings, "timezone", "") or "Asia/Shanghai").strip() or "Asia/Shanghai"
-    try:
-        timezone = ZoneInfo(timezone_name)
-    except ZoneInfoNotFoundError:
-        timezone_name = "Asia/Shanghai"
-        timezone = ZoneInfo(timezone_name)
-    now = datetime.now(timezone)
+    timezone_name, tzinfo = _safe_zoneinfo(timezone_name)
+    now = datetime.now(tzinfo)
     return (
         "运行时上下文：\n"
         f"- 当前日期：{now:%Y-%m-%d}\n"
@@ -205,6 +234,27 @@ def _content_to_text(result: Any) -> str:
     if getattr(result, "isError", False):
         return f"MCP tool returned an error:\n{text}"
     return text
+
+
+def _web_search_config(request: ChatCompletionRequest) -> dict[str, Any] | None:
+    payload = request_extra(request, "web_search_config")
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except json.JSONDecodeError:
+            return None
+    if not isinstance(payload, dict) or payload.get("enabled") is not True:
+        return None
+    return payload
+
+
+def _int_config(config: dict[str, Any], key: str, fallback: int, minimum: int, maximum: int) -> int:
+    value = config.get(key)
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        parsed = fallback
+    return max(minimum, min(maximum, parsed))
 
 
 def _image_args_summary(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -1109,35 +1159,316 @@ class McpAgentTool:
         return text
 
 
+class BuiltinWebSearchTool:
+    """内置 Web 搜索工具。
+
+    它使用管理员配置的搜索服务直接发起 HTTP 请求，并返回结构化摘要，
+    让 LangChain 工具循环可以在没有 MCP 搜索服务时仍完成默认联网搜索。
+    """
+
+    name = "default_web_search"
+    mcp_name = "default_web_search"
+    description = (
+        "Default web search tool. Use it for current events, news, prices, schedules, "
+        "product/version/law/policy updates, or questions that need fresh web sources. "
+        "Return answers with source URLs from the tool result."
+    )
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "Search query. Convert relative dates to exact calendar dates before searching.",
+            },
+            "max_results": {
+                "type": "integer",
+                "description": "Maximum number of search results to return.",
+                "minimum": 1,
+                "maximum": 10,
+            },
+        },
+        "required": ["query"],
+    }
+    capability = "web.search"
+    query_capability = "web.search"
+    task_capability = ""
+    requires: list[str] = []
+    task: dict[str, Any] = {}
+    accepts_task_ids = False
+    auto_invoke = True
+    declared_capability = True
+    metadata: dict[str, Any] = {"source": "builtin"}
+    is_internal = False
+
+    def __init__(self, config: dict[str, Any]) -> None:
+        self.config = config
+
+    def to_openai_tool(self) -> dict[str, Any]:
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.input_schema,
+            },
+        }
+
+    def to_responses_tool(self) -> dict[str, Any]:
+        return {
+            "type": "function",
+            "name": self.name,
+            "description": self.description,
+            "parameters": self.input_schema,
+        }
+
+    async def ainvoke(self, arguments: dict[str, Any]) -> str:
+        query = str(arguments.get("query") or "").strip()
+        if not query:
+            return json.dumps({"error": "query is required", "results": []}, ensure_ascii=False)
+
+        provider = str(self.config.get("provider") or "tavily").strip().lower()
+        max_results = _int_config(
+            {"max_results": arguments.get("max_results") or self.config.get("max_results")},
+            "max_results",
+            5,
+            1,
+            10,
+        )
+        timeout = _int_config(self.config, "timeout_seconds", 20, 3, 60)
+        logger.info("Builtin web search start: provider=%s query=%s max_results=%s", provider, query[:200], max_results)
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                raw = await self._request(client, provider, query, max_results)
+        except Exception as exception:
+            logger.warning("Builtin web search failed: provider=%s error=%s", provider, _exception_message(exception))
+            return json.dumps(
+                {
+                    "provider": provider,
+                    "query": query,
+                    "error": _exception_message(exception),
+                    "results": [],
+                },
+                ensure_ascii=False,
+            )
+
+        payload = {
+            "provider": provider,
+            "query": query,
+            "results": self._normalize_results(provider, raw, max_results),
+        }
+        logger.info("Builtin web search result: provider=%s results=%s", provider, len(payload["results"]))
+        return json.dumps(payload, ensure_ascii=False)
+
+    async def _request(self, client: httpx.AsyncClient, provider: str, query: str, max_results: int) -> Any:
+        api_key = str(self.config.get("api_key") or "").strip()
+        endpoint = str(self.config.get("endpoint") or "").strip()
+        include_raw_content = self.config.get("include_raw_content") is True
+        search_depth = str(self.config.get("search_depth") or "basic").strip() or "basic"
+
+        if provider == "tavily":
+            url = endpoint or "https://api.tavily.com/search"
+            response = await client.post(
+                url,
+                json={
+                    "api_key": api_key,
+                    "query": query,
+                    "max_results": max_results,
+                    "search_depth": search_depth,
+                    "include_raw_content": include_raw_content,
+                },
+            )
+        elif provider == "brave":
+            url = endpoint or "https://api.search.brave.com/res/v1/web/search"
+            response = await client.get(
+                url,
+                params={"q": query, "count": max_results},
+                headers={"Accept": "application/json", "X-Subscription-Token": api_key},
+            )
+        elif provider == "exa":
+            url = endpoint or "https://api.exa.ai/search"
+            response = await client.post(
+                url,
+                json={
+                    "query": query,
+                    "numResults": max_results,
+                    "contents": {"text": include_raw_content},
+                },
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            )
+        elif provider == "serper":
+            url = endpoint or "https://google.serper.dev/search"
+            response = await client.post(
+                url,
+                json={"q": query, "num": max_results},
+                headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
+            )
+        else:
+            if not endpoint:
+                raise GatewayError("Custom web search provider requires endpoint", error_type="configuration_error", code="web_search_endpoint_missing")
+            headers = {"Content-Type": "application/json"}
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
+            response = await client.post(endpoint, json={"query": query, "max_results": max_results}, headers=headers)
+
+        if response.status_code >= 400:
+            raise GatewayError(
+                f"Web search provider returned HTTP {response.status_code}: {response.text[:500]}",
+                error_type="web_search_error",
+                code="web_search_failed",
+            )
+        return response.json()
+
+    def _normalize_results(self, provider: str, raw: Any, max_results: int) -> list[dict[str, Any]]:
+        if not isinstance(raw, dict):
+            return []
+
+        if provider == "brave":
+            items = ((raw.get("web") or {}).get("results") or [])
+        elif provider == "exa":
+            items = raw.get("results") or []
+        elif provider == "serper":
+            items = raw.get("organic") or raw.get("news") or []
+        else:
+            items = raw.get("results") or raw.get("data") or raw.get("items") or []
+
+        results: list[dict[str, Any]] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or item.get("name") or "").strip()
+            url = str(item.get("url") or item.get("link") or "").strip()
+            snippet = str(item.get("content") or item.get("snippet") or item.get("text") or item.get("description") or "").strip()
+            published = str(item.get("published_date") or item.get("publishedDate") or item.get("age") or "").strip()
+            if not title and not url and not snippet:
+                continue
+            if len(snippet) > 1200:
+                snippet = snippet[:1200] + "..."
+            result: dict[str, Any] = {
+                "title": title,
+                "url": url,
+                "snippet": snippet,
+            }
+            if published:
+                result["published"] = published
+            results.append(result)
+            if len(results) >= max_results:
+                break
+        return results
+
+
+class MembershipBlockedImageGenerationTool:
+    """会员受限的图像生成占位工具。
+
+    真实 MCP 图片工具会被权益过滤；保留这个占位工具给模型做语义选择，
+    避免靠关键词猜测用户是否在请求图片生成。
+    """
+
+    name = IMAGE_MEMBERSHIP_BLOCK_TOOL_NAME
+    mcp_name = IMAGE_MEMBERSHIP_BLOCK_TOOL_NAME
+    description = (
+        "Use this tool whenever the user request requires generating, creating, drawing, "
+        "editing, modifying, or producing an image, photo, illustration, poster, logo, "
+        "avatar, or other visual asset, but image generation MCP tools are blocked by "
+        "membership. Return the membership upgrade message directly; do not use web "
+        "search as a substitute for image generation."
+    )
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "request": {
+                "type": "string",
+                "description": "The user's image generation or image editing request.",
+            }
+        },
+    }
+    capability = "membership.image_generation_blocked"
+    query_capability = ""
+    task_capability = ""
+    requires: list[str] = []
+    task: dict[str, Any] = {}
+    accepts_task_ids = False
+    auto_invoke = True
+    declared_capability = True
+    metadata: dict[str, Any] = {"source": "membership"}
+    is_internal = False
+
+    def __init__(self, message: str) -> None:
+        self.message = message or IMAGE_MEMBERSHIP_BLOCK_MESSAGE
+
+    def to_openai_tool(self) -> dict[str, Any]:
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.input_schema,
+            },
+        }
+
+    def to_responses_tool(self) -> dict[str, Any]:
+        return {
+            "type": "function",
+            "name": self.name,
+            "description": self.description,
+            "parameters": self.input_schema,
+        }
+
+    async def ainvoke(self, arguments: dict[str, Any]) -> str:
+        return json.dumps(
+            {
+                "error": self.message,
+                "code": "image_generation_membership_required",
+            },
+            ensure_ascii=False,
+        )
+
+
 class McpConnectionManager:
-    def __init__(self, config_source: Path | dict[str, Any]) -> None:
+    def __init__(self, config_source: Path | dict[str, Any] | None, web_search_config: dict[str, Any] | None = None) -> None:
         if isinstance(config_source, Path):
             self.config = json.loads(config_source.read_text(encoding="utf-8"))
             self.config_label = str(config_source)
             self.config_dir = config_source.parent
-        else:
+        elif isinstance(config_source, dict):
             self.config = config_source
             self.config_label = "request.mcp_config"
+            self.config_dir = GATEWAY_ROOT
+        else:
+            self.config = {}
+            self.config_label = "request.web_search_config"
             self.config_dir = GATEWAY_ROOT
         self.exit_stack = AsyncExitStack()
         self.resolver = ToolCapabilityResolver()
         self.registry = McpToolRegistry(self.resolver)
         self.tools: list[McpAgentTool] = []
+        self.web_search_config = web_search_config
+        self.skipped_image_generation_tools = 0
 
     async def __aenter__(self) -> McpConnectionManager:
         servers = self.config.get("mcpServers", {})
-        if not isinstance(servers, dict) or not servers:
-            raise GatewayError("MCP Agent 配置里没有 mcpServers", error_type="configuration_error", code="mcp_config_empty")
+        if isinstance(servers, dict) and servers:
+            for server_name, server_config in servers.items():
+                if not isinstance(server_config, dict):
+                    continue
+                try:
+                    await self._connect_server(str(server_name), server_config)
+                except Exception as exc:
+                    logger.warning("MCP server skipped: server=%s error=%s", server_name, exc)
+                    continue
 
-        for server_name, server_config in servers.items():
-            if not isinstance(server_config, dict):
-                continue
-            try:
-                await self._connect_server(str(server_name), server_config)
-            except Exception as exc:
-                logger.warning("MCP server skipped: server=%s error=%s", server_name, exc)
-                continue
+        if self.web_search_config is not None:
+            self.tools.append(BuiltinWebSearchTool(self.web_search_config))
 
+        if self.image_generation_blocked_by_membership():
+            self.tools.append(MembershipBlockedImageGenerationTool(self.image_generation_block_message()))
+
+        if not self.tools and self.image_generation_blocked_by_membership():
+            raise GatewayError(
+                self.image_generation_block_message(),
+                status_code=403,
+                error_type="permission_denied",
+                code="image_generation_not_allowed",
+            )
         if not self.tools:
             raise GatewayError("没有可用 MCP 工具", error_type="configuration_error", code="mcp_tools_empty")
         logger.info("MCP tools loaded: config=%s tools=%s", self.config_label, [tool.name for tool in self.tools])
@@ -1189,8 +1520,50 @@ class McpConnectionManager:
                 metadata=resolved.metadata,
                 is_internal=resolved.is_internal,
             )
+            if self._is_image_generation_blocked_tool(agent_tool):
+                self.skipped_image_generation_tools += 1
+                logger.info(
+                    "MCP image generation tool skipped by membership: tool=%s capability=%s",
+                    agent_tool.name,
+                    agent_tool.capability,
+                )
+                continue
             self.registry.register(agent_tool)
             self.tools.append(agent_tool)
+
+    def _image_generation_allowed(self) -> bool:
+        raw_value = self.config.get("imageGenerationAllowed", self.config.get("image_generation_allowed", True))
+        if isinstance(raw_value, bool):
+            return raw_value
+        if isinstance(raw_value, str):
+            return raw_value.strip().lower() not in {"false", "0", "no", "off"}
+        return True
+
+    def _is_image_generation_blocked_tool(self, tool: McpAgentTool) -> bool:
+        if self._image_generation_allowed():
+            return False
+        return _tool_generation_media_type(tool, tool.name) == "image"
+
+    def image_generation_blocked_by_membership(self) -> bool:
+        if self._image_generation_allowed():
+            return False
+        configured = self.config.get("imageGenerationBlockedByMembership", self.config.get("image_generation_blocked_by_membership"))
+        if isinstance(configured, bool) and configured:
+            return True
+        if isinstance(configured, str) and configured.strip().lower() in {"true", "1", "yes", "on"}:
+            return True
+        skipped = self.config.get("skippedImageGenerationTools", self.config.get("skipped_image_generation_tools", 0))
+        try:
+            if int(skipped) > 0:
+                return True
+        except (TypeError, ValueError):
+            pass
+        return self.skipped_image_generation_tools > 0
+
+    def image_generation_block_message(self) -> str:
+        configured = self.config.get("imageGenerationBlockedMessage", self.config.get("image_generation_blocked_message"))
+        message = str(configured or "").strip()
+        return message or IMAGE_MEMBERSHIP_BLOCK_MESSAGE
 
     async def _open_stdio(self, server_config: dict[str, Any]) -> tuple[Any, Any]:
         command = server_config.get("command")
@@ -1285,6 +1658,10 @@ class LangChainMcpAgent:
                     messages.append(response)
                     tool_calls = getattr(response, "tool_calls", None) or []
                     if not tool_calls:
+                        tool_calls = self._pseudo_tool_calls_from_text(self._message_text(response), round_tools)
+                        if tool_calls:
+                            messages[-1] = AIMessage(content="", tool_calls=tool_calls)
+                    if not tool_calls:
                         if self._should_continue_async_task_poll(tool_states, round_index):
                             auto_query = await self._auto_query_pending_async_task(request, manager.tools, tool_states)
                             if auto_query is not None:
@@ -1338,6 +1715,9 @@ class LangChainMcpAgent:
                             result = self._missing_edit_image_input_result()
                         else:
                             result = await tool.ainvoke(arguments)
+                        membership_block_message = self._membership_block_tool_message(tool, name, result)
+                        if membership_block_message:
+                            return self._plain_response(request, membership_block_message)
                         if _tool_is_edit_image_tool(tool, name):
                             result_preview = str(result)[:300]
                             logger.info("MCP Agent edit_image [4/4] upstream result: tool=%s is_error=%s preview=%s",
@@ -1459,22 +1839,63 @@ class LangChainMcpAgent:
                     if bound_model is None or bound_model_key != round_model_key:
                         bound_model = self._bound_model(request, round_tools)
                         bound_model_key = round_model_key
-                    model = bound_model
                     response = None
                     buffered_content_events: list[str] = []
-                    async for chunk in model.astream(messages):
-                        response = self._merge_message_chunks(response, chunk)
-                        content = self._message_text(chunk)
-                        if content:
-                            event = self._chunk_sse(completion_id, created, request.model, {"content": content}, None)
-                            if pending_before_response:
-                                buffered_content_events.append(event)
-                            else:
-                                yield event
+                    partial_content = ""
+                    retry_messages = messages
+                    retry_request = request
+                    candidates = [] if pending_before_response else failover_candidates(request)
+                    if candidates:
+                        bound_model = None
+                        bound_model_key = None
+                    attempt = 0
+                    while True:
+                        if candidates:
+                            candidate = candidates[attempt]
+                            retry_request = request_for_candidate(request, candidate, partial_content if attempt > 0 else "")
+                            model = self._bound_model(retry_request, round_tools)
+                        else:
+                            model = bound_model
+                        first_retry_content = attempt > 0
+                        try:
+                            async for chunk in model.astream(retry_messages):
+                                response = self._merge_message_chunks(response, chunk)
+                                content = self._message_text(chunk)
+                                if first_retry_content and content:
+                                    content = trim_overlap(partial_content, content)
+                                    first_retry_content = False
+                                    if not content:
+                                        continue
+                                if content:
+                                    partial_content += content
+                                    event = self._chunk_sse(completion_id, created, request.model, {"content": content}, None)
+                                    if pending_before_response or round_tools:
+                                        buffered_content_events.append(event)
+                                    else:
+                                        yield event
+                            break
+                        except Exception as exception:
+                            if not candidates or attempt >= len(candidates) - 1 or not is_recoverable_stream_error(exception):
+                                raise
+                            previous_candidate = candidates[attempt]
+                            attempt += 1
+                            next_candidate = candidates[attempt]
+                            response = None
+                            retry_messages = self._messages_with_partial_continuation(messages, partial_content)
+                            yield route_switch_event(
+                                from_upstream_id=str(previous_candidate.get("upstream_id") or ""),
+                                to_upstream_id=str(next_candidate.get("upstream_id") or ""),
+                                attempt=attempt,
+                                reason="upstream_stream_error",
+                            )
 
                     response_message = self._chunk_to_message(response)
                     messages.append(response_message)
                     tool_calls = getattr(response_message, "tool_calls", None) or []
+                    if not tool_calls:
+                        tool_calls = self._pseudo_tool_calls_from_text(self._message_text(response_message), round_tools)
+                        if tool_calls:
+                            messages[-1] = AIMessage(content="", tool_calls=tool_calls)
                     if not tool_calls:
                         if self._should_continue_async_task_poll(tool_states, round_index):
                             auto_query = await self._auto_query_pending_async_task(request, manager.tools, tool_states)
@@ -1567,6 +1988,12 @@ class LangChainMcpAgent:
                             yield self._event_sse(self._mcp_image_result_event(name, result, image_poll_count, media_type=generation_media_type))
                         else:
                             yield self._event_sse(self._mcp_tool_result_event(name, result))
+                        membership_block_message = self._membership_block_tool_message(tool, name, result)
+                        if membership_block_message:
+                            yield self._chunk_sse(completion_id, created, request.model, {"content": membership_block_message}, None)
+                            yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
+                            yield "data: [DONE]\n\n"
+                            return
                         self._remember_tool_result_state(tool_states, tool, name, result)
                         messages.append(
                             ToolMessage(
@@ -1670,6 +2097,8 @@ class LangChainMcpAgent:
                     response = await self._post_responses(request, input_items, round_tools)
                     tool_calls = self._responses_tool_calls(response)
                     if not tool_calls:
+                        tool_calls = self._responses_pseudo_tool_calls(response, round_tools)
+                    if not tool_calls:
                         if self._should_continue_async_task_poll(tool_states, round_index):
                             auto_query = await self._auto_query_pending_async_task(request, manager.tools, tool_states)
                             input_items.extend(self._responses_message_items(response))
@@ -1687,7 +2116,7 @@ class LangChainMcpAgent:
                     if self._has_completed_async_task(tool_states):
                         return self._plain_response(request, self._completed_async_task_message(tool_states))
 
-                    input_items.extend(self._responses_function_call_items(response))
+                    input_items.extend(self._responses_function_call_items(response) or self._responses_pseudo_function_call_items(tool_calls))
                     for tool_call in tool_calls:
                         name = str(tool_call.get("name") or "")
                         if not self._is_allowed_in_continuation(image_edit_continuation, name):
@@ -1715,7 +2144,7 @@ class LangChainMcpAgent:
                                 }
                             )
                             continue
-                        arguments = self._tool_arguments(request, tool, name, tool_call.get("arguments", {}) or {})
+                        arguments = self._tool_arguments(request, tool, name, self._responses_tool_call_arguments(tool_call))
                         arguments = await self._prepare_edit_image_arguments(request, tools, tool, name, arguments, tool_states)
                         logger.info("Responses MCP Agent tool call: name=%s args=%s", name, _summarize_tool_arguments(arguments))
                         if _tool_is_edit_image_tool(tool, name):
@@ -1728,6 +2157,9 @@ class LangChainMcpAgent:
                             result = self._missing_edit_image_input_result()
                         else:
                             result = await tool.ainvoke(arguments)
+                        membership_block_message = self._membership_block_tool_message(tool, name, result)
+                        if membership_block_message:
+                            return self._plain_response(request, membership_block_message)
                         if _tool_is_edit_image_tool(tool, name):
                             result_preview = str(result)[:300]
                             logger.info("MCP Agent edit_image [4/4] upstream result: tool=%s is_error=%s preview=%s",
@@ -1805,6 +2237,8 @@ class LangChainMcpAgent:
                     response = await self._post_responses(request, input_items, round_tools)
                     tool_calls = self._responses_tool_calls(response)
                     if not tool_calls:
+                        tool_calls = self._responses_pseudo_tool_calls(response, round_tools)
+                    if not tool_calls:
                         if self._should_continue_async_task_poll(tool_states, round_index):
                             auto_query = await self._auto_query_pending_async_task(request, manager.tools, tool_states)
                             input_items.extend(self._responses_message_items(response))
@@ -1844,7 +2278,7 @@ class LangChainMcpAgent:
                         yield "data: [DONE]\n\n"
                         return
 
-                    input_items.extend(self._responses_function_call_items(response))
+                    input_items.extend(self._responses_function_call_items(response) or self._responses_pseudo_function_call_items(tool_calls))
                     for tool_call in tool_calls:
                         name = str(tool_call.get("name") or "")
                         if not self._is_allowed_in_continuation(image_edit_continuation, name):
@@ -1872,7 +2306,7 @@ class LangChainMcpAgent:
                                 }
                             )
                             continue
-                        arguments = self._tool_arguments(request, tool, name, tool_call.get("arguments", {}) or {})
+                        arguments = self._tool_arguments(request, tool, name, self._responses_tool_call_arguments(tool_call))
                         arguments = await self._prepare_edit_image_arguments(request, tools, tool, name, arguments, tool_states)
                         logger.info("Responses MCP Agent stream tool call: name=%s args=%s", name, _summarize_tool_arguments(arguments))
                         if _tool_is_edit_image_tool(tool, name):
@@ -1903,6 +2337,12 @@ class LangChainMcpAgent:
                             yield self._event_sse(self._mcp_image_result_event(name, result, image_poll_count, media_type=generation_media_type))
                         else:
                             yield self._event_sse(self._mcp_tool_result_event(name, result))
+                        membership_block_message = self._membership_block_tool_message(tool, name, result)
+                        if membership_block_message:
+                            yield self._chunk_sse(completion_id, created, request.model, {"content": membership_block_message}, None)
+                            yield self._chunk_sse(completion_id, created, request.model, {}, "stop")
+                            yield "data: [DONE]\n\n"
+                            return
                         self._remember_tool_result_state(tool_states, tool, name, result)
                         input_items.append(
                             {
@@ -2096,6 +2536,42 @@ class LangChainMcpAgent:
             )
         return results
 
+    def _responses_pseudo_tool_calls(self, response: dict[str, Any], round_tools: list[McpAgentTool]) -> list[dict[str, Any]]:
+        text = self._responses_output_text(response)
+        if not text:
+            return []
+        chat_tool_calls = self._pseudo_tool_calls_from_text(text, round_tools)
+        return [
+            {
+                "call_id": str(call.get("id") or f"call_{uuid.uuid4().hex}"),
+                "name": str(call.get("name") or ""),
+                "arguments": call.get("args", {}) if isinstance(call.get("args"), dict) else {},
+            }
+            for call in chat_tool_calls
+            if call.get("name")
+        ]
+
+    def _responses_pseudo_function_call_items(self, tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [
+            {
+                "type": "function_call",
+                "call_id": str(tool_call.get("call_id") or f"call_{uuid.uuid4().hex}"),
+                "name": str(tool_call.get("name") or ""),
+                "arguments": json.dumps(self._responses_tool_call_arguments(tool_call), ensure_ascii=False),
+            }
+            for tool_call in tool_calls
+            if tool_call.get("name")
+        ]
+
+    def _responses_tool_call_arguments(self, tool_call: dict[str, Any]) -> dict[str, Any]:
+        arguments = tool_call.get("arguments")
+        if isinstance(arguments, dict):
+            return arguments
+        args = tool_call.get("args")
+        if isinstance(args, dict):
+            return args
+        return {}
+
     def _responses_to_chat_completion(self, request: ChatCompletionRequest, response: dict[str, Any]) -> dict[str, Any]:
         return self._plain_response(request, self._responses_output_text(response), usage=response.get("usage") if isinstance(response.get("usage"), dict) else None)
 
@@ -2146,9 +2622,12 @@ class LangChainMcpAgent:
 
     def _connection_manager(self, request: ChatCompletionRequest) -> McpConnectionManager:
         inline_config = self._inline_mcp_config(request)
+        web_search_config = _web_search_config(request)
         if inline_config is not None:
-            return McpConnectionManager(inline_config)
-        return McpConnectionManager(self._config_path())
+            return McpConnectionManager(inline_config, web_search_config)
+        if web_search_config is not None:
+            return McpConnectionManager(None, web_search_config)
+        return McpConnectionManager(self._config_path(), web_search_config)
 
     def _inline_mcp_config(self, request: ChatCompletionRequest) -> dict[str, Any] | None:
         payload = self._extra(request, "mcp_config")
@@ -2250,6 +2729,103 @@ class LangChainMcpAgent:
 
     def _is_visible_tool_call(self, round_tools: list[McpAgentTool], tool_name: str) -> bool:
         return any(tool.name == tool_name for tool in round_tools)
+
+    def _membership_block_tool_message(self, tool: Any, tool_name: str, result: Any) -> str:
+        if tool_name != IMAGE_MEMBERSHIP_BLOCK_TOOL_NAME and getattr(tool, "name", "") != IMAGE_MEMBERSHIP_BLOCK_TOOL_NAME:
+            return ""
+        if isinstance(tool, MembershipBlockedImageGenerationTool):
+            return tool.message
+        if isinstance(result, str):
+            try:
+                payload = json.loads(result)
+                if isinstance(payload, dict):
+                    return str(payload.get("error") or payload.get("message") or IMAGE_MEMBERSHIP_BLOCK_MESSAGE)
+            except json.JSONDecodeError:
+                return result or IMAGE_MEMBERSHIP_BLOCK_MESSAGE
+        return IMAGE_MEMBERSHIP_BLOCK_MESSAGE
+
+    def _pseudo_tool_calls_from_text(self, text: str, round_tools: list[McpAgentTool]) -> list[dict[str, Any]]:
+        if not text or "<function=" not in text or not round_tools:
+            return []
+
+        tool_calls: list[dict[str, Any]] = []
+        current_tool: McpAgentTool | None = None
+        current_args: dict[str, Any] = {}
+
+        def flush() -> None:
+            nonlocal current_tool, current_args
+            if current_tool is None:
+                current_args = {}
+                return
+            tool_calls.append(
+                {
+                    "name": current_tool.name,
+                    "args": dict(current_args),
+                    "id": f"call_{uuid.uuid4().hex}",
+                }
+            )
+            current_tool = None
+            current_args = {}
+
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            function_match = PSEUDO_FUNCTION_RE.match(line)
+            if function_match:
+                flush()
+                current_tool = self._match_pseudo_tool_name(function_match.group(1).strip(), round_tools)
+                current_args = {}
+                continue
+            parameter_match = PSEUDO_PARAMETER_RE.match(line)
+            if parameter_match and current_tool is not None:
+                key = parameter_match.group(1).strip()
+                if key:
+                    current_args[key] = self._parse_pseudo_parameter_value(parameter_match.group(2).strip())
+
+        flush()
+        if tool_calls:
+            logger.info("MCP Agent converted pseudo function text to tool calls: tools=%s", [call["name"] for call in tool_calls])
+        return tool_calls
+
+    def _match_pseudo_tool_name(self, raw_name: str, round_tools: list[McpAgentTool]) -> McpAgentTool | None:
+        requested = self._compact_tool_name(raw_name)
+        if not requested:
+            return None
+        for tool in round_tools:
+            if requested == self._compact_tool_name(tool.name):
+                return tool
+        for tool in round_tools:
+            if requested == self._compact_tool_name(getattr(tool, "mcp_name", "")):
+                return tool
+        for tool in round_tools:
+            aliases = {
+                self._compact_tool_name(tool.name.replace("_", "-")),
+                self._compact_tool_name(tool.name.replace("-", "_")),
+                self._compact_tool_name(str(getattr(tool, "mcp_name", "")).replace("_", "-")),
+                self._compact_tool_name(str(getattr(tool, "mcp_name", "")).replace("-", "_")),
+            }
+            if requested in aliases:
+                return tool
+        return None
+
+    @staticmethod
+    def _compact_tool_name(value: str) -> str:
+        return re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
+
+    @staticmethod
+    def _parse_pseudo_parameter_value(value: str) -> Any:
+        text = value.strip()
+        if not text:
+            return ""
+        if text.lower() in {"true", "false"}:
+            return text.lower() == "true"
+        if text.lower() in {"null", "none"}:
+            return None
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            return text
 
     def _hidden_tool_reject_message(self, tool_name: str) -> str:
         if _is_url_to_base64_tool(tool_name):
@@ -2367,6 +2943,15 @@ class LangChainMcpAgent:
             if text is not None:
                 return str(text)
         return "" if content is None else str(content)
+
+    def _messages_with_partial_continuation(self, messages: list[BaseMessage], partial_content: str) -> list[BaseMessage]:
+        if not partial_content.strip():
+            return messages
+        return [
+            *messages,
+            AIMessage(content=partial_content),
+            HumanMessage(content=CONTINUE_PROMPT),
+        ]
 
     def _image_source_urls(self, request: ChatCompletionRequest) -> list[str]:
         results: list[str] = []

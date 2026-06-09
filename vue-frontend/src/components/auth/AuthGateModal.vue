@@ -3,12 +3,14 @@ import type { ApiError, SessionUser, SignInResponse } from '@/types'
 import { authApi } from '@/api/auth'
 import { useAuthGateStore } from '@/stores/authGate'
 import { useAuthStore } from '@/stores/auth'
+import { useBrandingStore } from '@/stores/branding'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 
 const authGate = useAuthGateStore()
 const authStore = useAuthStore()
+const brandingStore = useBrandingStore()
 const { t } = useI18n()
 
 const isRegisterMode = ref(false)
@@ -25,7 +27,10 @@ const emailInputRef = ref<HTMLInputElement | null>(null)
 let cooldownTimer: number | null = null
 
 const title = computed(() => authGate.title || (isRegisterMode.value ? t('auth.registerTitle') : t('auth.modal.title')))
-const subtitle = computed(() => authGate.description || (isRegisterMode.value ? t('auth.registerSubtitle') : t('auth.modal.description')))
+const subtitle = computed(() => {
+  const value = authGate.description || (isRegisterMode.value ? t('auth.registerSubtitle') : t('auth.modal.description'))
+  return value.replaceAll('QYU.AI', brandingStore.appName)
+})
 const primaryLabel = computed(() => {
   if (isLoading.value) {
     return isRegisterMode.value ? t('auth.registering') : t('auth.signingIn')
@@ -277,8 +282,8 @@ onBeforeUnmount(() => {
             </button>
 
             <img
-              src="/static/qyu-mark.svg"
-              alt="QYU.AI"
+              :src="brandingStore.appLogoDisplayUrl"
+              :alt="brandingStore.appName"
               class="mx-auto mb-6 h-14 w-14 rounded-2xl shadow-[0_14px_40px_rgba(37,99,235,0.25)]"
             />
 
@@ -386,7 +391,7 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="mt-9 text-xs text-gray-400 dark:text-gray-500">
-              QYU.AI
+              {{ brandingStore.appName }}
             </div>
           </section>
         </Transition>

@@ -1,9 +1,48 @@
 import DOMPurify from 'dompurify'
-import hljs from 'highlight.js'
+import hljs from 'highlight.js/lib/core'
+import bash from 'highlight.js/lib/languages/bash'
+import css from 'highlight.js/lib/languages/css'
+import dockerfile from 'highlight.js/lib/languages/dockerfile'
+import go from 'highlight.js/lib/languages/go'
+import java from 'highlight.js/lib/languages/java'
+import javascript from 'highlight.js/lib/languages/javascript'
+import json from 'highlight.js/lib/languages/json'
+import markdownLanguage from 'highlight.js/lib/languages/markdown'
+import python from 'highlight.js/lib/languages/python'
+import rust from 'highlight.js/lib/languages/rust'
+import sql from 'highlight.js/lib/languages/sql'
+import typescript from 'highlight.js/lib/languages/typescript'
+import xml from 'highlight.js/lib/languages/xml'
+import yaml from 'highlight.js/lib/languages/yaml'
 import katex from 'katex'
 import { marked, type Tokens } from 'marked'
 
 const renderer = new marked.Renderer()
+const languageAliases: Record<string, string> = {
+  html: 'xml',
+  js: 'javascript',
+  md: 'markdown',
+  py: 'python',
+  sh: 'bash',
+  shell: 'bash',
+  ts: 'typescript',
+  yml: 'yaml',
+}
+
+hljs.registerLanguage('bash', bash)
+hljs.registerLanguage('css', css)
+hljs.registerLanguage('dockerfile', dockerfile)
+hljs.registerLanguage('go', go)
+hljs.registerLanguage('java', java)
+hljs.registerLanguage('javascript', javascript)
+hljs.registerLanguage('json', json)
+hljs.registerLanguage('markdown', markdownLanguage)
+hljs.registerLanguage('python', python)
+hljs.registerLanguage('rust', rust)
+hljs.registerLanguage('sql', sql)
+hljs.registerLanguage('typescript', typescript)
+hljs.registerLanguage('xml', xml)
+hljs.registerLanguage('yaml', yaml)
 
 function escapeHtml(value: string) {
   return value
@@ -15,7 +54,8 @@ function escapeHtml(value: string) {
 }
 
 function normalizeLanguage(lang?: string | null) {
-  return lang?.trim().split(/\s+/)[0].toLowerCase() ?? ''
+  const language = lang?.trim().split(/\s+/)[0].toLowerCase() ?? ''
+  return languageAliases[language] ?? language
 }
 
 function getLanguageClass(language: string) {
@@ -65,6 +105,28 @@ renderer.code = ({ text, lang }: Tokens.Code) => {
   }
 
   return renderCodeBlock(text, language)
+}
+
+renderer.table = ({ header, rows }: Tokens.Table) => {
+  const headerHtml = renderer.tablerow({
+    text: header.map((cell) => renderer.tablecell(cell)).join(''),
+  })
+  const bodyHtml = rows.map((row) => renderer.tablerow({
+    text: row.map((cell) => renderer.tablecell(cell)).join(''),
+  })).join('')
+
+  return [
+    '<div class="markdown-table-block">',
+    '<table>',
+    '<thead>',
+    headerHtml,
+    '</thead>',
+    '<tbody>',
+    bodyHtml,
+    '</tbody>',
+    '</table>',
+    '</div>',
+  ].join('')
 }
 
 marked.setOptions({

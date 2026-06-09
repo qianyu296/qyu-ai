@@ -9,7 +9,16 @@ import httpx
 from app.core.config import Settings
 from app.schemas.chat import ChatCompletionRequest
 from app.services.errors import GatewayError
+from app.services.upstream_failover import failover_candidates, is_recoverable_status, is_recoverable_stream_error, request_for_candidate, route_switch_event, trim_overlap
 from app.services.upstream_routing import request_endpoint, request_extra, request_uses_responses_api, require_request_api_key, require_request_v1_base_url, strip_transport_params
+
+
+class _RecoverableStreamError(Exception):
+    def __init__(self, message: str, error_type: str, code: str) -> None:
+        super().__init__(message)
+        self.message = message
+        self.error_type = error_type
+        self.code = code
 
 
 class OpenAiCompatibleClient:
@@ -48,6 +57,50 @@ class OpenAiCompatibleClient:
         return self._responses_to_chat_completion(payload, request) if request_uses_responses_api(request) else payload
 
     async def stream_chat_completion(self, request: ChatCompletionRequest) -> AsyncIterator[str]:
+        candidates = failover_candidates(request)
+        if candidates:
+            partial_content = ""
+            previous_upstream_id = str(candidates[0].get("upstream_id") or "")
+            for attempt, candidate in enumerate(candidates):
+                active_request = request_for_candidate(request, candidate, partial_content) if attempt > 0 else request_for_candidate(request, candidate, "")
+                if attempt > 0:
+                    yield route_switch_event(
+                        from_upstream_id=previous_upstream_id,
+                        to_upstream_id=str(candidate.get("upstream_id") or ""),
+                        attempt=attempt,
+                        reason="upstream_stream_error",
+                    )
+                try:
+                    first_retry_content = attempt > 0
+                    async for event in self._stream_chat_completion_once(active_request):
+                        content = self._sse_content_delta(event)
+                        if first_retry_content and content:
+                            trimmed = trim_overlap(partial_content, content)
+                            first_retry_content = False
+                            if not trimmed:
+                                continue
+                            event = self._replace_sse_content_delta(event, trimmed)
+                            content = trimmed
+                        partial_content += content
+                        yield event
+                    return
+                except _RecoverableStreamError as exception:
+                    previous_upstream_id = str(candidate.get("upstream_id") or previous_upstream_id)
+                    if attempt >= len(candidates) - 1:
+                        yield self._error_sse(active_request, exception.message, exception.error_type, exception.code)
+                        yield "data: [DONE]\n\n"
+                        return
+                    continue
+            return
+
+        try:
+            async for event in self._stream_chat_completion_once(request):
+                yield event
+        except _RecoverableStreamError as exception:
+            yield self._error_sse(request, exception.message, exception.error_type, exception.code)
+            yield "data: [DONE]\n\n"
+
+    async def _stream_chat_completion_once(self, request: ChatCompletionRequest) -> AsyncIterator[str]:
         try:
             payload = self._payload(request, stream=True)
             url = self._v1_url(request, request_endpoint(request))
@@ -68,25 +121,75 @@ class OpenAiCompatibleClient:
                     if response.status_code >= 400:
                         body = await response.aread()
                         message = body.decode("utf-8", errors="replace") or f"HTTP {response.status_code}"
+                        if is_recoverable_status(response.status_code):
+                            raise _RecoverableStreamError(message, "upstream_stream_error", "model_gateway_failed")
                         yield self._error_sse(request, message, "upstream_stream_error", "model_gateway_failed")
                         yield "data: [DONE]\n\n"
                         return
 
+                    saw_done = False
                     async for line in response.aiter_lines():
                         if not line:
                             yield "\n"
                         elif line.startswith("data:"):
+                            if line[len("data:"):].strip() == "[DONE]":
+                                saw_done = True
                             if request_uses_responses_api(request):
                                 async for event in self._responses_stream_line_to_chat_sse(request, line):
                                     yield event
                             else:
                                 yield f"{line}\n\n"
+                    if not saw_done:
+                        raise _RecoverableStreamError("上游模型流式响应中断，未收到完成标记", "upstream_stream_error", "model_gateway_failed")
         except httpx.TimeoutException:
-            yield self._error_sse(request, "上游模型流式响应超时", "upstream_stream_timeout", "model_gateway_timeout")
-            yield "data: [DONE]\n\n"
+            raise _RecoverableStreamError("上游模型流式响应超时", "upstream_stream_timeout", "model_gateway_timeout")
         except httpx.HTTPError as exception:
+            if is_recoverable_stream_error(exception):
+                raise _RecoverableStreamError(str(exception) or "上游模型流式连接失败", "upstream_stream_error", "model_gateway_failed")
             yield self._error_sse(request, str(exception) or "上游模型流式连接失败", "upstream_stream_error", "model_gateway_failed")
             yield "data: [DONE]\n\n"
+
+    def _sse_content_delta(self, event: str) -> str:
+        raw = self._sse_json_payload(event)
+        if not isinstance(raw, dict):
+            return ""
+        choices = raw.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return ""
+        choice = choices[0]
+        if not isinstance(choice, dict):
+            return ""
+        delta = choice.get("delta")
+        if not isinstance(delta, dict):
+            return ""
+        content = delta.get("content")
+        return content if isinstance(content, str) else ""
+
+    def _replace_sse_content_delta(self, event: str, content: str) -> str:
+        raw = self._sse_json_payload(event)
+        if not isinstance(raw, dict):
+            return event
+        choices = raw.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            return event
+        delta = choices[0].get("delta")
+        if not isinstance(delta, dict):
+            return event
+        delta["content"] = content
+        return f"data: {json.dumps(raw, ensure_ascii=False)}\n\n"
+
+    def _sse_json_payload(self, event: str) -> Any:
+        for line in event.splitlines():
+            if not line.startswith("data:"):
+                continue
+            data = line[len("data:"):].strip()
+            if not data or data == "[DONE]":
+                return None
+            try:
+                return json.loads(data)
+            except json.JSONDecodeError:
+                return None
+        return None
 
     def _payload(self, request: ChatCompletionRequest, *, stream: bool) -> dict[str, Any]:
         payload = strip_transport_params(request.model_dump(exclude_none=True))

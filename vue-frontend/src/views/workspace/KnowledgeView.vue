@@ -59,6 +59,7 @@ const activeKnowledgeStat = ref<'all' | 'files' | 'indexed' | 'failed' | 'chunks
 const knowledgeFileStatusFilter = ref<'all' | 'indexed' | 'failed'>('all')
 const retrievalDebugQuery = ref('')
 const retrievalDebugResult = ref<RetrievalDebugQueryResponse | null>(null)
+const expandedChunkIds = ref<Set<string>>(new Set())
 
 const { t } = useI18n()
 const { confirm } = useDialog()
@@ -140,6 +141,28 @@ function formatDateTime(value: number) {
   return new Date(toTimestamp(value)).toLocaleString()
 }
 
+function isChunkExpanded(chunkId: string) {
+  return expandedChunkIds.value.has(chunkId)
+}
+
+function isChunkExpandable(chunk: KnowledgeChunkItem) {
+  return (chunk.contentText?.length ?? 0) > 220
+}
+
+function toggleChunkExpanded(chunkId: string) {
+  const next = new Set(expandedChunkIds.value)
+  if (next.has(chunkId)) {
+    next.delete(chunkId)
+  } else {
+    next.add(chunkId)
+  }
+  expandedChunkIds.value = next
+}
+
+function resetExpandedChunks() {
+  expandedChunkIds.value = new Set()
+}
+
 function formatOptionalDateTime(value: number | null | undefined) {
   return typeof value === 'number' ? formatDateTime(value) : ''
 }
@@ -211,14 +234,9 @@ const filteredKnowledgeBases = computed(() => {
   })
 })
 
-const availableAttachableFiles = computed(() => {
-  const attachedIds = new Set(knowledgeFiles.value.map((file) => file.file_id))
-  return uploadedFiles.value.filter((file) => !attachedIds.has(file.id))
-})
-
 const attachableFileOptions = computed(() => [
   { label: t('knowledge.selectExistingFile'), value: '' },
-  ...availableAttachableFiles.value.map((file) => ({
+  ...uploadedFiles.value.map((file) => ({
     label: file.filename,
     value: file.id,
   })),
@@ -389,13 +407,9 @@ async function loadKnowledgeBases() {
   loadError.value = ''
 
   try {
-    const [knowledgeResponse, filesResponse] = await Promise.all([
-      knowledgeApi.list(),
-      fileApi.list().catch(() => []),
-    ])
+    const knowledgeResponse = await knowledgeApi.list()
 
     knowledgeBases.value = normalizeKnowledgeList(knowledgeResponse)
-    uploadedFiles.value = filesResponse
     await loadKnowledgeFileCounts(knowledgeBases.value)
 
     if (!selectedKnowledgeId.value && knowledgeBases.value.length) {
@@ -415,6 +429,7 @@ async function loadKnowledgeDetail(id: string) {
   if (!id) {
     selectedKnowledge.value = null
     knowledgeFiles.value = []
+    uploadedFiles.value = []
     return
   }
 
@@ -429,6 +444,7 @@ async function loadKnowledgeDetail(id: string) {
 
     selectedKnowledge.value = knowledge
     knowledgeFiles.value = normalizeKnowledgeFiles(files)
+    uploadedFiles.value = await knowledgeApi.listAttachableFiles(id).catch(() => [])
     fileCounts.value = {
       ...fileCounts.value,
       [id]: knowledgeFiles.value.length,
@@ -444,6 +460,8 @@ async function loadKnowledgeDetail(id: string) {
 }
 
 async function loadKnowledgeChunks(id: string) {
+  resetExpandedChunks()
+
   if (!id) {
     knowledgeChunks.value = []
     chunkError.value = ''
@@ -771,7 +789,6 @@ async function handleUploadFiles(files: File[]) {
   try {
     for (const file of files) {
       const uploaded = await fileApi.upload(file, { knowledge_id: selectedKnowledge.value.id })
-      uploadedFiles.value.unshift(uploaded)
       await knowledgeApi.addFile(selectedKnowledge.value.id, { file_id: uploaded.id })
     }
 
@@ -1910,19 +1927,43 @@ onMounted(() => {
                   :key="chunk.chunkId"
                   class="rounded-2xl border border-gray-200 bg-white/80 p-4 dark:border-gray-800 dark:bg-gray-950/70"
                 >
-                  <div class="flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
-                    <span class="rounded-full bg-blue-50 px-2.5 py-1 font-medium text-blue-700 dark:bg-blue-950/40 dark:text-blue-200">
-                      chunk #{{ chunk.chunkNo }}
-                    </span>
-                    <span>{{ chunk.filename || chunk.fileId }}</span>
-                    <span>·</span>
-                    <span>{{ chunk.charCount }} 字符</span>
-                    <span v-if="chunk.embeddingRef">· 已向量化</span>
+                  <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div class="flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+                      <span class="rounded-full bg-blue-50 px-2.5 py-1 font-medium text-blue-700 dark:bg-blue-950/40 dark:text-blue-200">
+                        chunk #{{ chunk.chunkNo }}
+                      </span>
+                      <span>{{ chunk.filename || chunk.fileId }}</span>
+                      <span>·</span>
+                      <span>{{ chunk.charCount }} 字符</span>
+                      <span v-if="chunk.embeddingRef">· 已向量化</span>
+                    </div>
+                    <button
+                      v-if="isChunkExpandable(chunk)"
+                      type="button"
+                      class="inline-flex shrink-0 items-center gap-1 rounded-full border border-gray-200 px-2.5 py-1 text-xs font-medium text-gray-600 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-600 dark:border-gray-800 dark:text-gray-300 dark:hover:border-blue-800 dark:hover:bg-blue-950/30 dark:hover:text-blue-200"
+                      :aria-expanded="isChunkExpanded(chunk.chunkId)"
+                      @click="toggleChunkExpanded(chunk.chunkId)"
+                    >
+                      <svg
+                        viewBox="0 0 20 20"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.8"
+                        class="h-3.5 w-3.5 transition"
+                        :class="isChunkExpanded(chunk.chunkId) ? 'rotate-180' : ''"
+                      >
+                        <path d="M5.5 7.5 10 12l4.5-4.5" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                      {{ isChunkExpanded(chunk.chunkId) ? '收起' : '展开' }}
+                    </button>
                   </div>
                   <div class="mt-2 text-[11px] leading-5 text-gray-400 dark:text-gray-500">
                     file_id={{ chunk.fileId }}<span v-if="chunk.embeddingRef"> · embedding_ref={{ chunk.embeddingRef }}</span>
                   </div>
-                  <div class="mt-3 whitespace-pre-wrap break-words text-sm leading-7 text-gray-800 dark:text-gray-200">
+                  <div
+                    class="mt-3 whitespace-pre-wrap break-words text-sm leading-7 text-gray-800 dark:text-gray-200"
+                    :class="isChunkExpanded(chunk.chunkId) ? '' : 'line-clamp-4'"
+                  >
                     {{ chunk.contentText }}
                   </div>
                 </div>

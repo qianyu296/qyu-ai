@@ -31,6 +31,7 @@ TRANSPORT_PARAM_KEYS = {
     "tool_ids",
     "tool_servers",
     "user_message",
+    "upstream_failover",
     "variables",
 }
 

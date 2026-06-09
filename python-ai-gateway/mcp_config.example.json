@@ -12,9 +12,9 @@
     },
     "remote_mcp": {
       "transport": "streamable_http",
-      "url": "http://43.131.240.216:1456/mcp",
+      "url": "https://example.com/mcp",
       "headers": {
-        "Authorization": "Bearer sess.eyJ2IjoxLCJraW5kIjoic2Vzc2lvbiIsInN1YiI6IjYxOWYzYjUyMmIzNiIsInJvbGUiOiJ1c2VyIiwibmFtZSI6InJhc3QiLCJpYXQiOjE3Nzk5NzQ0OTUsImV4cCI6MTc4MjU2NjQ5NX0.iYDZ6gXPZhoGNIUain1DOEIQ1vZx7bWc6EABBwfBJOc"
+        "Authorization": "Bearer CHANGE_ME_REMOTE_MCP_TOKEN"
       }
     }
   }

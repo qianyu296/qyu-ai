@@ -9,7 +9,7 @@ import type {
   NewChatResponse,
   SaveChatRequest,
 } from '@/types'
-import { apiClient, fetchChatCompletion } from './client'
+import { apiClient, fetchChatCompletion, fetchChatStreamResume } from './client'
 
 export function normalizeChatTitle(value: unknown, fallback = 'Untitled Chat') {
   if (typeof value !== 'string') {
@@ -226,6 +226,10 @@ export const chatApi = {
 
   sendMessage(body: ChatCompletionRequest, signal?: AbortSignal): Promise<Response> {
     return fetchChatCompletion(body as unknown as Record<string, unknown>, signal)
+  },
+
+  resumeStream(streamId: string, afterSeq: number, signal?: AbortSignal): Promise<Response> {
+    return fetchChatStreamResume(streamId, afterSeq, signal)
   },
 }
 

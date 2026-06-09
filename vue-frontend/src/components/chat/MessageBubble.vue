@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { getFileContentUrl, getModelAvatarUrl } from '@/api/client'
+import { getFileContentUrl } from '@/api/client'
 import ImageCanvasViewer from '@/components/common/ImageCanvasViewer.vue'
 import MarkdownRenderer from '@/components/common/MarkdownRenderer.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
+import { useBrandingStore } from '@/stores/branding'
+import { useModelStore } from '@/stores/model'
 import type { ChatFile, FlatMessage, KnowledgeContextEvent, KnowledgeContextSource, McpImageGenerationEvent } from '@/types'
 import { computed, nextTick, ref } from 'vue'
 import { toast } from 'vue-sonner'
@@ -24,6 +26,8 @@ const emit = defineEmits<{
 }>()
 
 const authStore = useAuthStore()
+const brandingStore = useBrandingStore()
+const modelStore = useModelStore()
 const sourcesOpen = ref(false)
 const canvasImage = ref<{ src: string, alt?: string } | null>(null)
 const isEditing = ref(false)
@@ -40,7 +44,16 @@ type McpGenerationMediaType = 'image' | 'audio' | 'video' | 'content'
 type McpRenderableMediaType = 'image' | 'audio' | 'video'
 
 const assistantAvatar = computed(() => {
-  return props.message.model ? getModelAvatarUrl(props.message.model) : null
+  const modelProfileImageUrl = props.message.modelItem?.meta?.profile_image_url
+  if (modelProfileImageUrl) {
+    return modelProfileImageUrl
+  }
+
+  if (props.message.model) {
+    return modelStore.getModelById(props.message.model)?.meta?.profile_image_url ?? brandingStore.defaultModelAvatarDisplayUrl
+  }
+
+  return brandingStore.defaultModelAvatarDisplayUrl
 })
 
 const assistantName = computed(() => {

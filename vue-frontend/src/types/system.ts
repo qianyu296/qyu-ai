@@ -3,6 +3,7 @@ export interface BackendConfig {
   name: string
   version: string
   default_locale: string
+  branding?: BrandingConfig
   enable_signup: boolean
   features: {
     enable_web_search: boolean
@@ -15,6 +16,19 @@ export interface BackendConfig {
   [key: string]: unknown
 }
 
+export interface BrandingConfig {
+  app_name?: string
+  app_logo_url?: string
+  favicon_url?: string
+  default_user_avatar_url?: string
+  default_model_avatar_url?: string
+  appName?: string
+  appLogoUrl?: string
+  faviconUrl?: string
+  defaultUserAvatarUrl?: string
+  defaultModelAvatarUrl?: string
+}
+
 export interface VersionResponse {
   version: string
   ui: string
@@ -25,6 +39,11 @@ export interface CommunitySharingResponse {
 }
 
 export interface AdminConfig {
+  APP_NAME?: string
+  APP_LOGO_URL?: string
+  APP_FAVICON_URL?: string
+  DEFAULT_USER_AVATAR_URL?: string
+  DEFAULT_MODEL_AVATAR_URL?: string
   SHOW_ADMIN_DETAILS: boolean
   ADMIN_EMAIL: string | null
   WEBUI_URL: string
@@ -80,6 +99,14 @@ export interface AdminConfig {
   PYTHON_AI_GATEWAY_CONNECT_TIMEOUT_MS?: number | string | null
   PYTHON_AI_GATEWAY_READ_TIMEOUT_MS?: number | string | null
   PYTHON_AI_GATEWAY_MCP_AGENT_ENABLED?: boolean
+  WEB_SEARCH_ENABLED?: boolean
+  WEB_SEARCH_PROVIDER?: 'tavily' | 'brave' | 'exa' | 'serper' | 'custom' | string
+  WEB_SEARCH_ENDPOINT?: string
+  WEB_SEARCH_API_KEY?: string
+  WEB_SEARCH_MAX_RESULTS?: number | string | null
+  WEB_SEARCH_DEPTH?: 'basic' | 'advanced' | string
+  WEB_SEARCH_INCLUDE_RAW_CONTENT?: boolean
+  WEB_SEARCH_TIMEOUT_SECONDS?: number | string | null
   MCP_METADATA_AI_ENABLED?: boolean
   MCP_METADATA_AI_MODE?: 'upstream' | 'custom' | string
   MCP_METADATA_AI_UPSTREAM_ID?: string

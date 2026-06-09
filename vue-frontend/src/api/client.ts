@@ -159,6 +159,30 @@ export async function fetchChatCompletion(body: Record<string, unknown>, signal?
   return response
 }
 
+export async function fetchChatStreamResume(streamId: string, afterSeq: number, signal?: AbortSignal) {
+  const token = localStorage.getItem('token')
+  const response = await fetch(`/api/chat/streams/${encodeURIComponent(streamId)}?afterSeq=${encodeURIComponent(String(afterSeq))}`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    credentials: 'include',
+    signal,
+  })
+
+  if (response.status === 401) {
+    localStorage.removeItem('token')
+    throw new Error('Unauthorized')
+  }
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }))
+    throw error
+  }
+
+  return response
+}
+
 export function getFileContentUrl(fileId: string) {
   return `/api/v1/files/${fileId}/content`
 }
