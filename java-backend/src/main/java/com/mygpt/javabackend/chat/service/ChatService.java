@@ -80,7 +80,7 @@ public class ChatService {
                 .deleted(false)
                 .build();
 
-        chatSessionRepository.insert(chatSession);
+        persistSlimmed(chatSession, true);
         syncMessagesToTable(chatSession, true);
         refreshSessionMemoryIndexSafely(chatSession.getUserId(), chatSession.getId());
         return toChatResponse(chatSession);
@@ -201,7 +201,7 @@ public class ChatService {
         existing.setSystemPrompt(stringValue(snapshot.get("system")));
         existing.setUpdatedAt(nowEpochSeconds());
 
-        chatSessionRepository.updateByIdAndUserId(existing);
+        persistSlimmed(existing, false);
         syncMessagesToTable(existing, isMessagesComplete(snapshot));
         refreshSessionMemoryIndexSafely(existing.getUserId(), existing.getId());
         return toChatResponse(existing);
@@ -391,7 +391,7 @@ public class ChatService {
         existing.setSystemPrompt(stringValue(snapshot.get("system")));
         existing.setUpdatedAt(nowEpochSeconds());
 
-        chatSessionRepository.updateByIdAndUserId(existing);
+        persistSlimmed(existing, false);
         syncMessagesToTable(existing, isMessagesComplete(snapshot));
         refreshSessionMemoryIndexSafely(existing.getUserId(), existing.getId());
         return toChatResponse(existing);
@@ -509,15 +509,60 @@ public class ChatService {
 
     private void syncMessagesToTable(ChatSession chatSession, boolean replaceExistingMessages) {
         ensureMessageTable();
+        List<Map<String, Object>> messages = extractSnapshotMessages(chatSession.getChatSnapshotJson());
+        if (messages.isEmpty()) {
+            // 无消息可写时直接跳过：chat_message 是消息正文唯一真源，空回写时绝不删除既有行，
+            // 否则 finalize 收到空消息（且快照已瘦身无消息）会清空整段历史。
+            return;
+        }
         if (replaceExistingMessages) {
             chatMessageRepository.deleteByChatIdAndUserId(chatSession.getId(), chatSession.getUserId());
         }
-        for (Map<String, Object> message : extractSnapshotMessages(chatSession.getChatSnapshotJson())) {
+        for (Map<String, Object> message : messages) {
             ChatMessageRecord record = messageMapToRecord(chatSession, message);
             if (record != null) {
                 chatMessageRepository.upsert(record);
             }
         }
+    }
+
+    /**
+     * 生成落库用的瘦身快照。
+     * 消息正文唯一真源在 chat_message 表，读取时 {@link #withRecentMessages} 会用该表重建 messages/history，
+     * 因此快照里的整棵对话树是“只写不读”的死重（历史上单行最大 15.6MB，逼近 max_allowed_packet）。
+     * 这里只保留轻量元信息与历史骨架（currentId、context_summary 等），把 messages 与 history.messages 清空。
+     * 注意：仅用于写库；内存对象仍保留完整快照，供 syncMessagesToTable 同步与接口响应使用。
+     */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> slimSnapshotForStorage(Map<String, Object> snapshot) {
+        if (snapshot == null) {
+            return null;
+        }
+        Map<String, Object> slim = new LinkedHashMap<>(snapshot);
+        slim.put("messages", new ArrayList<>());
+
+        Map<String, Object> slimHistory = new LinkedHashMap<>();
+        Object historyObject = snapshot.get("history");
+        slimHistory.put("currentId", historyObject instanceof Map<?, ?> historyMap
+                ? ((Map<String, Object>) historyMap).get("currentId")
+                : null);
+        slimHistory.put("messages", new LinkedHashMap<>());
+        slim.put("history", slimHistory);
+        return slim;
+    }
+
+    /**
+     * 以瘦身快照落库，落库后把内存对象还原为完整快照，保证后续同步与响应不受影响。
+     */
+    private void persistSlimmed(ChatSession session, boolean insert) {
+        Map<String, Object> fullSnapshot = session.getChatSnapshotJson();
+        session.setChatSnapshotJson(slimSnapshotForStorage(fullSnapshot));
+        if (insert) {
+            chatSessionRepository.insert(session);
+        } else {
+            chatSessionRepository.updateByIdAndUserId(session);
+        }
+        session.setChatSnapshotJson(fullSnapshot);
     }
 
     private boolean isMessagesComplete(Map<String, Object> snapshot) {

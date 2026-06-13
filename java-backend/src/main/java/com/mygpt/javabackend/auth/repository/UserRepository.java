@@ -277,4 +277,15 @@ public interface UserRepository {
             WHERE deleted = 0
             """)
     int countActiveUsers();
+
+    /**
+     * 统计当前有效管理员数量，供启动引导判断是否需要创建初始管理员。
+     */
+    @Select("""
+            SELECT COUNT(1)
+            FROM sys_user
+            WHERE deleted = 0
+              AND role = 'admin'
+            """)
+    int countActiveAdmins();
 }

@@ -23,6 +23,12 @@ app:
     # 敏感字段（上游 API Key 等）落库加密密钥：Base64 编码的 32 字节（AES-256）。
     # 生产环境必须通过 APP_SECURITY_ENCRYPTION_KEY 配置，否则凭证仍以明文落库。
     encryption-key: ${APP_SECURITY_ENCRYPTION_KEY:}
+    admin:
+      # 初始管理员引导：仅当系统中尚无任何管理员时生效，绝不改动既有账号。
+      # 不配置 password 时启动会生成强随机密码并在日志打印一次（强提示尽快修改）。
+      email: ${APP_SECURITY_ADMIN_EMAIL:admin@qyu.ai}
+      name: ${APP_SECURITY_ADMIN_NAME:Administrator}
+      password: ${APP_SECURITY_ADMIN_PASSWORD:}
   version: 0.0.1-SNAPSHOT
   chat-context:
     default-context-window-tokens: 100000

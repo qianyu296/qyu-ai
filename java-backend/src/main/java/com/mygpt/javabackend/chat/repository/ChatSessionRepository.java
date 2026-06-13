@@ -252,7 +252,9 @@ public interface ChatSessionRepository {
     List<ChatSession> findPinnedListByUserId(String userId, int offset, int limit);
 
     /**
-     * 按标题、system prompt 和快照文本搜索当前用户会话。
+     * 按标题、system prompt 和消息正文搜索当前用户会话。
+     * 消息正文以 chat_message 表为唯一真源（快照已瘦身不再含正文），故对该表做 EXISTS 子查询匹配，
+     * 比旧的 CAST(chat_snapshot_json AS CHAR) LIKE 既更准确（不匹配 JSON 键名/转义），也避免读取大快照列。
      */
     @Select("""
             SELECT
@@ -267,13 +269,19 @@ public interface ChatSessionRepository {
                 tags_json,
                 created_at,
                 updated_at
-            FROM chat_session
+            FROM chat_session cs
             WHERE user_id = #{userId}
               AND deleted = 0
               AND (
                     title LIKE CONCAT('%', #{text}, '%')
                  OR system_prompt LIKE CONCAT('%', #{text}, '%')
-                 OR CAST(chat_snapshot_json AS CHAR) LIKE CONCAT('%', #{text}, '%')
+                 OR EXISTS (
+                        SELECT 1
+                        FROM chat_message cm
+                        WHERE cm.chat_id = cs.id
+                          AND cm.user_id = cs.user_id
+                          AND cm.content LIKE CONCAT('%', #{text}, '%')
+                    )
               )
             ORDER BY updated_at DESC
             LIMIT #{limit} OFFSET #{offset}
