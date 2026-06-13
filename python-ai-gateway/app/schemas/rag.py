@@ -10,6 +10,9 @@ class RagRuntimeConfig(BaseModel):
     enabled: bool = True
     chunk_size: int = Field(default=800, alias="chunkSize")
     chunk_overlap: int = Field(default=120, alias="chunkOverlap")
+    top_k: int = Field(default=4, alias="topK")
+    candidate_pool_size: int = Field(default=30, alias="candidatePoolSize")
+    score_threshold: float = Field(default=0.0, alias="scoreThreshold")
     collection_name: str = Field(default="rag_document_chunk", alias="collectionName")
     embedding_engine: str = Field(default="openai", alias="embeddingEngine")
     embedding_model: str = Field(default="text-embedding-3-small", alias="embeddingModel")
@@ -17,6 +20,10 @@ class RagRuntimeConfig(BaseModel):
     gateway_openai_config: dict[str, Any] = Field(default_factory=dict, alias="gatewayOpenaiConfig")
     qdrant_url: str = Field(default="", alias="qdrantUrl")
     qdrant_api_key: str = Field(default="", alias="qdrantApiKey")
+    reranking_provider: str = Field(default="deterministic", alias="rerankingProvider")
+    reranking_model: str = Field(default="", alias="rerankingModel")
+    reranking_base_url: str = Field(default="", alias="rerankingBaseUrl")
+    reranking_api_key: str = Field(default="", alias="rerankingApiKey")
 
     model_config = ConfigDict(populate_by_name=True)
 

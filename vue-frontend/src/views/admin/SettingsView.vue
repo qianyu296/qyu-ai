@@ -120,7 +120,8 @@ const upstreams = ref<OpenAiUpstreamItem[]>([])
 const retrievalConfig = ref<RetrievalConfigResponse>({
   provider: 'qdrant',
   topK: 4,
-  scoreThreshold: 0.35,
+  candidatePoolSize: 30,
+  scoreThreshold: 0,
   chunk: {
     chunkSize: 800,
     chunkOverlap: 120,
@@ -138,7 +139,12 @@ const embeddingConfig = ref<RetrievalEmbeddingConfigResponse>({
   enabled: true,
 })
 const querySettings = ref<RetrievalQuerySettingsResponse | null>(null)
-const rerankingConfig = ref<RetrievalRerankingConfigResponse | null>(null)
+const rerankingConfig = ref<RetrievalRerankingConfigResponse>({
+  provider: 'deterministic',
+  rerankingModel: 'bge-reranker-base',
+  baseUrl: null,
+  apiKey: null,
+})
 const embeddingTestResult = ref<RetrievalEmbeddingConnectionTestResponse | null>(null)
 const mcpMetadataAiModels = ref<string[]>([])
 const isFetchingMcpMetadataAiModels = ref(false)
@@ -154,7 +160,8 @@ function normalizeRetrievalConfig(payload?: Partial<RetrievalConfigResponse> | n
   return {
     provider: payload?.provider ?? 'qdrant',
     topK: typeof payload?.topK === 'number' ? payload.topK : 4,
-    scoreThreshold: typeof payload?.scoreThreshold === 'number' ? payload.scoreThreshold : 0.35,
+    candidatePoolSize: typeof payload?.candidatePoolSize === 'number' ? payload.candidatePoolSize : 30,
+    scoreThreshold: typeof payload?.scoreThreshold === 'number' ? payload.scoreThreshold : 0,
     chunk: {
       chunkSize: typeof payload?.chunk?.chunkSize === 'number' ? payload.chunk.chunkSize : 800,
       chunkOverlap: typeof payload?.chunk?.chunkOverlap === 'number' ? payload.chunk.chunkOverlap : 120,
@@ -181,6 +188,15 @@ function normalizeEmbeddingConfig(payload?: Partial<RetrievalEmbeddingConfigResp
       apiKey: typeof openaiConfig.apiKey === 'string' ? openaiConfig.apiKey : '',
     },
     enabled: payload?.enabled !== false,
+  }
+}
+
+function normalizeRerankingConfig(payload?: Partial<RetrievalRerankingConfigResponse> | null): RetrievalRerankingConfigResponse {
+  return {
+    provider: payload?.provider ?? 'deterministic',
+    rerankingModel: payload?.rerankingModel ?? 'bge-reranker-base',
+    baseUrl: payload?.baseUrl ?? null,
+    apiKey: payload?.apiKey ?? null,
   }
 }
 
@@ -438,6 +454,12 @@ const embeddingEngineOptions = [
   { label: 'OpenAI Compatible', value: 'openai' },
 ]
 
+const rerankingProviderOptions = [
+  { label: 'Deterministic lexical', value: 'deterministic' },
+  { label: 'HTTP / Rerank API', value: 'http' },
+  { label: 'OpenAI Compatible', value: 'openai_compatible' },
+]
+
 const webSearchProviderOptions = [
   { label: 'Tavily', value: 'tavily' },
   { label: 'Brave Search', value: 'brave' },
@@ -679,7 +701,9 @@ async function loadRagSettings() {
       embeddingConfig.value = normalizeEmbeddingConfig(embeddingResult.value)
     }
     querySettings.value = queryResult.status === 'fulfilled' ? queryResult.value : null
-    rerankingConfig.value = rerankingResult.status === 'fulfilled' ? rerankingResult.value : null
+    rerankingConfig.value = rerankingResult.status === 'fulfilled'
+      ? normalizeRerankingConfig(rerankingResult.value)
+      : normalizeRerankingConfig()
   } catch (error) {
     toast.error(getErrorMessage(error))
   } finally {
@@ -703,16 +727,27 @@ function buildSanitizedEmbeddingConfig() {
   }
 }
 
+function buildSanitizedRerankingConfig() {
+  return {
+    provider: rerankingConfig.value.provider || 'deterministic',
+    rerankingModel: rerankingConfig.value.rerankingModel?.trim() || null,
+    baseUrl: rerankingConfig.value.baseUrl?.trim() || null,
+    apiKey: rerankingConfig.value.apiKey?.trim() || null,
+  }
+}
+
 async function saveRagSettings() {
   isSavingRag.value = true
 
   try {
     const sanitizedEmbeddingConfig = buildSanitizedEmbeddingConfig()
+    const sanitizedRerankingConfig = buildSanitizedRerankingConfig()
 
-    const [nextRetrievalConfig, nextEmbeddingConfig] = await Promise.all([
+    const [nextRetrievalConfig, nextEmbeddingConfig, nextRerankingConfig] = await Promise.all([
       knowledgeApi.updateRetrievalConfig({
         provider: retrievalConfig.value.provider,
         topK: Number(retrievalConfig.value.topK),
+        candidatePoolSize: Number(retrievalConfig.value.candidatePoolSize),
         scoreThreshold: Number(retrievalConfig.value.scoreThreshold),
         chunk: {
           chunkSize: Number(retrievalConfig.value.chunk.chunkSize),
@@ -730,10 +765,12 @@ async function saveRagSettings() {
         openaiConfig: sanitizedEmbeddingConfig.openaiConfig,
         enabled: sanitizedEmbeddingConfig.enabled,
       }),
+      knowledgeApi.updateRerankingConfig(sanitizedRerankingConfig),
     ])
 
     retrievalConfig.value = normalizeRetrievalConfig(nextRetrievalConfig)
     embeddingConfig.value = normalizeEmbeddingConfig(nextEmbeddingConfig)
+    rerankingConfig.value = normalizeRerankingConfig(nextRerankingConfig)
     toast.success('RAG 配置已保存')
   } catch (error) {
     toast.error(getErrorMessage(error))
@@ -2016,6 +2053,17 @@ watch(
                   </label>
 
                   <label class="block">
+                    <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">Candidate Pool</div>
+                    <input
+                      v-model="retrievalConfig.candidatePoolSize"
+                      type="number"
+                      min="4"
+                      max="200"
+                      class="w-full rounded-xl bg-gray-50 px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-900 dark:text-gray-100"
+                    />
+                  </label>
+
+                  <label class="block">
                     <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">Score Threshold</div>
                     <input
                       v-model="retrievalConfig.scoreThreshold"
@@ -2051,7 +2099,7 @@ watch(
                 </div>
 
                 <div class="rounded-2xl border border-dashed border-gray-200 bg-gray-50/70 p-4 text-xs text-gray-500 dark:border-gray-800 dark:bg-gray-900/50 dark:text-gray-400">
-                  默认建议：`chunk size = 800`、`overlap = 120`、`top-k = 4`。当前阶段只做向量检索，不做 rerank。
+                  默认建议：`candidate pool = 30`、`top-k = 4`、`score threshold = 0`。先扩大召回池，再由 rerank 选择最终上下文。
                 </div>
               </div>
 
@@ -2218,7 +2266,48 @@ watch(
               </div>
 
               <div class="space-y-4 rounded-3xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-gray-950">
-                <div class="text-sm font-medium text-gray-900 dark:text-gray-100">当前查询视图</div>
+                <div class="text-sm font-medium text-gray-900 dark:text-gray-100">Rerank 配置</div>
+
+                <div class="grid gap-4 md:grid-cols-2">
+                  <label class="block">
+                    <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">Provider</div>
+                    <AppSelect v-model="rerankingConfig.provider" :options="rerankingProviderOptions" />
+                  </label>
+
+                  <label class="block">
+                    <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">Reranking Model</div>
+                    <input
+                      v-model="rerankingConfig.rerankingModel"
+                      type="text"
+                      class="w-full rounded-xl bg-gray-50 px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-900 dark:text-gray-100"
+                      placeholder="bge-reranker-base"
+                    />
+                  </label>
+
+                  <label class="block md:col-span-2">
+                    <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">Base URL</div>
+                    <input
+                      v-model="rerankingConfig.baseUrl"
+                      type="text"
+                      class="w-full rounded-xl bg-gray-50 px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-900 dark:text-gray-100"
+                      placeholder="http://127.0.0.1:9000"
+                    />
+                  </label>
+
+                  <label class="block md:col-span-2">
+                    <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">API Key</div>
+                    <input
+                      v-model="rerankingConfig.apiKey"
+                      type="password"
+                      class="w-full rounded-xl bg-gray-50 px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-900 dark:text-gray-100"
+                      placeholder="可留空"
+                    />
+                  </label>
+                </div>
+
+                <div class="rounded-2xl border border-dashed border-gray-200 bg-gray-50/70 p-4 text-xs text-gray-500 dark:border-gray-800 dark:bg-gray-900/50 dark:text-gray-400">
+                  外部 rerank 会请求 `Base URL + /rerank`，请求体包含 `model`、`query`、`documents`、`top_n`。Provider 保持 deterministic 时不调用外部模型。
+                </div>
 
                 <div class="grid gap-3 md:grid-cols-2">
                   <div class="rounded-2xl bg-gray-50 px-4 py-3 dark:bg-gray-900">
@@ -2230,15 +2319,6 @@ watch(
                     <div class="text-[11px] uppercase tracking-[0.14em] text-gray-400 dark:text-gray-500">Query R</div>
                     <div class="mt-1 text-sm font-medium text-gray-900 dark:text-gray-100">{{ querySettings?.r ?? '-' }}</div>
                   </div>
-
-                  <div class="rounded-2xl bg-gray-50 px-4 py-3 dark:bg-gray-900 md:col-span-2">
-                    <div class="text-[11px] uppercase tracking-[0.14em] text-gray-400 dark:text-gray-500">Reranking Model</div>
-                    <div class="mt-1 text-sm font-medium text-gray-900 dark:text-gray-100">{{ rerankingConfig?.rerankingModel || '未启用' }}</div>
-                  </div>
-                </div>
-
-                <div class="rounded-2xl border border-dashed border-gray-200 bg-gray-50/70 p-4 text-xs text-gray-500 dark:border-gray-800 dark:bg-gray-900/50 dark:text-gray-400">
-                  当前页面先开放最核心的可测试配置项：Qdrant、检索阈值、chunk 策略、embedding 模型和 embedding 上游。查询模板与 rerank 先只读展示。
                 </div>
               </div>
             </section>

@@ -194,6 +194,78 @@ def test_internal_rag_query_supports_knowledge_and_file_filters() -> None:
     assert {item["file_id"] for item in file_filtered["items"]} == {"file_alpha"}
 
 
+def test_internal_rag_index_adds_structure_aware_chunk_metadata() -> None:
+    client = TestClient(app)
+    runtime = {
+        "provider": "qdrant",
+        "enabled": True,
+        "chunkSize": 80,
+        "chunkOverlap": 0,
+        "collectionName": "rag_gateway_test_structured_chunks",
+        "embeddingEngine": "mock",
+        "embeddingModel": "mock-embedding",
+        "qdrantUrl": ":memory:",
+        "qdrantApiKey": "",
+    }
+
+    extracted_text = """
+# Contents
+1 Requirements 1
+2 Design 5
+3 Testing 9
+
+# 1 Requirements
+This section describes core business goals and constraints.
+
+[TABLE_START]
+| Role | Use case |
+| --- | --- |
+| Admin | Create record |
+[TABLE_END]
+
+## 1.1 Feature List
+- Create record
+- Update record
+- Search record
+
+# Page 12
+PDF page scoped paragraph.
+""".strip()
+
+    response = client.post(
+        "/internal/rag/index-file",
+        json={
+            "userId": "user_1",
+            "knowledgeId": "kb_structured",
+            "fileId": "file_structured",
+            "filename": "structured.md",
+            "contentType": "text/markdown",
+            "extractedText": extracted_text,
+            "runtime": runtime,
+        },
+    )
+
+    payload = response.json()
+    assert response.status_code == 200
+    assert payload["status"] == "indexed"
+
+    chunks = payload["chunks"]
+    content_types = {chunk["metadata"]["content_type"] for chunk in chunks}
+    assert {"toc", "body", "table", "list"}.issubset(content_types)
+
+    table_chunk = next(chunk for chunk in chunks if chunk["metadata"]["content_type"] == "table")
+    assert table_chunk["metadata"]["section_title"] == "1 Requirements"
+    assert table_chunk["metadata"]["heading_path"] == "1 Requirements"
+    assert table_chunk["metadata"]["parent_id"].endswith(table_chunk["metadata"]["section_id"])
+    assert table_chunk["metadata"]["parent_chunk_total"] >= 2
+    assert "This section describes core business goals" in table_chunk["metadata"]["section_context"]
+    assert "[TABLE_START]" not in table_chunk["content"]
+    assert "| Admin | Create record |" in table_chunk["content"]
+
+    page_chunk = next(chunk for chunk in chunks if chunk["metadata"].get("page_number") == 12)
+    assert page_chunk["metadata"]["section_title"] == "Page 12"
+
+
 def test_internal_rag_query_returns_miss_when_collection_missing() -> None:
     client = TestClient(app)
     runtime = {
@@ -786,6 +858,100 @@ def test_internal_context_assemble_reranks_matching_candidate_over_slightly_high
     assert payload["contextStatus"]["rerankProvider"] == "deterministic_lexical"
     assert payload["knowledgeContext"]["items"][0]["source_id"] == "S_match"
     assert payload["knowledgeContext"]["items"][0]["rerank_score"] > payload["knowledgeContext"]["items"][1]["rerank_score"]
+
+
+def test_internal_context_assemble_uses_http_reranker(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = TestClient(app)
+
+    class FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {
+                "results": [
+                    {"index": 0, "relevance_score": 0.1},
+                    {"index": 1, "relevance_score": 0.95},
+                ]
+            }
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs) -> None:
+            self.requests = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb) -> None:
+            return None
+
+        def post(self, url, headers, json):
+            assert url == "http://reranker.local/rerank"
+            assert headers["Authorization"] == "Bearer rerank-key"
+            assert json["model"] == "bge-reranker-base"
+            assert len(json["documents"]) == 2
+            results = []
+            for index, document in enumerate(json["documents"]):
+                score = 0.95 if "Redis cache purge" in document else 0.1
+                results.append({"index": index, "relevance_score": score})
+
+            class DynamicResponse:
+                def raise_for_status(self) -> None:
+                    return None
+
+                def json(self) -> dict:
+                    return {"results": results}
+
+            return DynamicResponse()
+
+    monkeypatch.setattr("app.services.rag_adapter.httpx.Client", FakeClient)
+
+    response = client.post(
+        "/internal/context/assemble",
+        json={
+            "chatId": "chat_1",
+            "userId": "user_1",
+            "model": "gpt-test",
+            "contextWindowTokens": 32000,
+            "reservedRagTokens": 2048,
+            "currentInput": {"role": "user", "content": "Redis cache purge"},
+            "historyPage": {"messages": []},
+            "knowledge": {
+                "enabled": True,
+                "query": "Redis cache purge",
+                "collectionIds": ["kb_1"],
+                "topK": 2,
+                "rerankingProvider": "http",
+                "rerankingModel": "bge-reranker-base",
+                "rerankingBaseUrl": "http://reranker.local",
+                "rerankingApiKey": "rerank-key",
+                "candidates": [
+                    {
+                        "source_id": "S_vector_high",
+                        "knowledge_id": "kb_1",
+                        "filename": "general.md",
+                        "score": 0.95,
+                        "content": "General gateway routing details.",
+                    },
+                    {
+                        "source_id": "S_rerank_high",
+                        "knowledge_id": "kb_1",
+                        "filename": "redis.md",
+                        "score": 0.80,
+                        "content": "Redis cache purge deletes memory metadata.",
+                    },
+                ],
+            },
+        },
+    )
+
+    payload = response.json()
+    assert response.status_code == 200
+    assert payload["contextStatus"]["rerankStatus"] == "active"
+    assert payload["contextStatus"]["rerankProvider"] == "http_reranker"
+    assert payload["knowledgeContext"]["items"][0]["source_id"] == "S_rerank_high"
+    assert payload["knowledgeContext"]["items"][0]["external_rerank_score"] == 0.95
+    assert payload["knowledgeContext"]["items"][0]["rerank_model"] == "bge-reranker-base"
 
 
 def test_internal_context_assemble_filters_rag_with_llamaindex_similarity_postprocessor() -> None:

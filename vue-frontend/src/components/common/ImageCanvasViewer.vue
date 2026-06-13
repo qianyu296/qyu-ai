@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import axios from 'axios'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 const props = defineProps<{
@@ -123,14 +124,11 @@ async function downloadImage() {
       return
     }
 
-    const response = await fetch(props.src, {
-      mode: 'cors',
-      credentials: 'omit',
+    const response = await axios.get<Blob>(props.src, {
+      responseType: 'blob',
+      withCredentials: false,
     })
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`)
-    }
-    const blob = await response.blob()
+    const blob = response.data
     objectUrl = URL.createObjectURL(blob)
     triggerDownload(objectUrl)
   } catch {

@@ -1,138 +1,144 @@
 import type { ApiError } from '@/types'
+import axios, { AxiosHeaders, type AxiosInstance, type AxiosRequestConfig } from 'axios'
 
 class ApiClient {
-  private baseUrl: string
-  private chatBaseUrl: string
-  private openaiBaseUrl: string
+  private api: AxiosInstance
+  private chatApi: AxiosInstance
+  private openaiApi: AxiosInstance
+  private rootApi: AxiosInstance
 
   constructor() {
-    this.baseUrl = '/api/v1'
-    this.chatBaseUrl = '/api'
-    this.openaiBaseUrl = '/openai'
+    this.api = this.createInstance('/api/v1')
+    this.chatApi = this.createInstance('/api')
+    this.openaiApi = this.createInstance('/openai')
+    this.rootApi = this.createInstance('')
   }
 
   private getToken() {
     return localStorage.getItem('token')
   }
 
-  private async request<T>(url: string, options: RequestInit = {}, timeout = 30000): Promise<T> {
-    const token = this.getToken()
-    const headers: Record<string, string> = {
-      ...((options.headers as Record<string, string>) || {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    }
+  private createInstance(baseURL: string) {
+    const instance = axios.create({
+      baseURL,
+      timeout: 30000,
+      withCredentials: true,
+    })
 
-    if (options.body && !(options.body instanceof FormData) && !headers['Content-Type']) {
-      headers['Content-Type'] = 'application/json'
-    }
+    instance.interceptors.request.use((config) => {
+      const token = this.getToken()
+      if (token) {
+        const headers = AxiosHeaders.from(config.headers)
+        headers.set('Authorization', `Bearer ${token}`)
+        config.headers = headers
+      }
+      return config
+    })
 
-    const controller = new AbortController()
-    const timeoutId = window.setTimeout(() => controller.abort(), timeout)
+    return instance
+  }
 
-    try {
-      const response = await fetch(url, {
-        ...options,
-        headers,
-        signal: controller.signal,
-        credentials: 'include',
-      })
-
-      if (response.status === 401) {
+  private handleError(error: unknown): never {
+    if (axios.isAxiosError<ApiError>(error)) {
+      if (error.response?.status === 401) {
         localStorage.removeItem('token')
         throw new Error('Unauthorized')
       }
 
-      if (!response.ok) {
-        const error: ApiError = await response.json().catch(() => ({
-          detail: response.statusText,
-        }))
-        throw error
+      if (error.code === 'ECONNABORTED' || error.message.toLowerCase().includes('timeout')) {
+        throw new Error('Request timeout')
       }
+
+      if (error.response?.data) {
+        throw error.response.data
+      }
+
+      if (error.response?.statusText) {
+        throw { detail: error.response.statusText } satisfies ApiError
+      }
+    }
+
+    throw error
+  }
+
+  private async requestWith<T>(
+    client: AxiosInstance,
+    path: string,
+    config: AxiosRequestConfig = {},
+    timeout?: number
+  ): Promise<T> {
+    try {
+      const response = await client.request<T>({
+        url: path,
+        ...config,
+        timeout: timeout ?? config.timeout,
+      })
 
       if (response.status === 204) {
         return undefined as T
       }
 
-      return response.json() as Promise<T>
+      return response.data
     } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') {
-        throw new Error('Request timeout')
-      }
-      throw error
-    } finally {
-      window.clearTimeout(timeoutId)
+      return this.handleError(error)
     }
   }
 
   async get<T>(path: string, params?: Record<string, string | number | boolean>) {
-    let url = path.startsWith('http') ? path : `${this.baseUrl}${path}`
-
-    if (params) {
-      const searchParams = new URLSearchParams()
-      for (const [key, value] of Object.entries(params)) {
-        if (value !== undefined && value !== null) {
-          searchParams.set(key, String(value))
-        }
-      }
-      const queryString = searchParams.toString()
-      if (queryString) {
-        url += `?${queryString}`
-      }
-    }
-
-    return this.request<T>(url)
+    return this.requestWith<T>(this.api, path, { method: 'GET', params })
   }
 
-  async post<T>(path: string, body?: unknown) {
-    const url = path.startsWith('http') ? path : `${this.baseUrl}${path}`
-    return this.request<T>(url, {
+  async post<T>(path: string, body?: unknown, timeout?: number) {
+    return this.requestWith<T>(this.api, path, {
       method: 'POST',
-      body: body ? JSON.stringify(body) : undefined,
-    })
+      data: body,
+    }, timeout)
   }
 
-  async put<T>(path: string, body?: unknown) {
-    const url = path.startsWith('http') ? path : `${this.baseUrl}${path}`
-    return this.request<T>(url, {
+  async put<T>(path: string, body?: unknown, timeout?: number) {
+    return this.requestWith<T>(this.api, path, {
       method: 'PUT',
-      body: body ? JSON.stringify(body) : undefined,
-    })
+      data: body,
+    }, timeout)
   }
 
   async del<T>(path: string) {
-    const url = path.startsWith('http') ? path : `${this.baseUrl}${path}`
-    return this.request<T>(url, { method: 'DELETE' })
+    return this.requestWith<T>(this.api, path, { method: 'DELETE' })
   }
 
-  async upload<T>(path: string, formData: FormData) {
-    const url = path.startsWith('http') ? path : `${this.baseUrl}${path}`
-    return this.request<T>(url, {
+  async upload<T>(path: string, formData: FormData, timeout?: number) {
+    return this.requestWith<T>(this.api, path, {
       method: 'POST',
-      body: formData,
-    })
+      data: formData,
+    }, timeout)
   }
 
   async chatPost<T>(path: string, body: unknown) {
-    return this.request<T>(`${this.chatBaseUrl}${path}`, {
+    return this.requestWith<T>(this.chatApi, path, {
       method: 'POST',
-      body: JSON.stringify(body),
+      data: body,
     })
   }
 
   async openaiGet<T>(path: string) {
-    return this.request<T>(`${this.openaiBaseUrl}${path}`)
+    return this.requestWith<T>(this.openaiApi, path, { method: 'GET' })
   }
 
   async openaiPost<T>(path: string, body: unknown) {
-    return this.request<T>(`${this.openaiBaseUrl}${path}`, {
+    return this.requestWith<T>(this.openaiApi, path, {
       method: 'POST',
-      body: JSON.stringify(body),
+      data: body,
     })
+  }
+
+  async request<T>(path: string, config: AxiosRequestConfig = {}, timeout?: number) {
+    return this.requestWith<T>(this.rootApi, path, config, timeout)
   }
 }
 
 export const apiClient = new ApiClient()
 
+// Streaming endpoints keep fetch because browser Axios does not expose ReadableStream consistently.
 export async function fetchChatCompletion(body: Record<string, unknown>, signal?: AbortSignal) {
   const token = localStorage.getItem('token')
   const response = await fetch('/api/chat/completions', {
@@ -142,6 +148,29 @@ export async function fetchChatCompletion(body: Record<string, unknown>, signal?
       Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify(body),
+    credentials: 'include',
+    signal,
+  })
+
+  if (response.status === 401) {
+    localStorage.removeItem('token')
+    throw new Error('Unauthorized')
+  }
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }))
+    throw error
+  }
+
+  return response
+}
+
+export async function fetchFileProcessStatusStream(fileId: string, signal?: AbortSignal) {
+  const token = localStorage.getItem('token')
+  const response = await fetch(`/api/v1/files/${fileId}/process/status?stream=true`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
     credentials: 'include',
     signal,
   })

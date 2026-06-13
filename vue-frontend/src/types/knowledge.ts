@@ -115,6 +115,7 @@ export interface RetrievalDebugQueryResponse {
 export interface RetrievalConfigResponse {
   provider: string
   topK: number
+  candidatePoolSize: number
   scoreThreshold: number
   chunk: {
     chunkSize: number
@@ -170,7 +171,10 @@ export interface RetrievalQuerySettingsResponse {
 }
 
 export interface RetrievalRerankingConfigResponse {
+  provider: string
   rerankingModel: string | null
+  baseUrl: string | null
+  apiKey: string | null
 }
 
 export interface KnowledgeContextSource {
@@ -185,6 +189,8 @@ export interface KnowledgeContextSource {
   embedding_ref: string | null
   rerank_score?: number | null
   lexical_score?: number | null
+  external_rerank_score?: number | null
+  rerank_model?: string | null
   similarity_cutoff?: number | null
   retriever_provider?: string
   retriever_score?: number | null
@@ -222,6 +228,7 @@ export interface KnowledgeContextEvent {
 export interface UpdateRetrievalConfigRequest {
   provider: string
   topK: number
+  candidatePoolSize: number
   scoreThreshold: number
   chunk: {
     chunkSize: number
@@ -244,4 +251,11 @@ export interface UpdateRetrievalEmbeddingConfigRequest {
     [key: string]: unknown
   }
   enabled: boolean
+}
+
+export interface UpdateRetrievalRerankingConfigRequest {
+  provider: string
+  rerankingModel: string | null
+  baseUrl: string | null
+  apiKey: string | null
 }

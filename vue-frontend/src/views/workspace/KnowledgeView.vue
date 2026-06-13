@@ -16,8 +16,9 @@ import type {
   KnowledgeGraphResponse,
   KnowledgeRelation,
   RetrievalDebugQueryResponse,
+  RetrievalDebugQueryResultItem,
 } from '@/types'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 
@@ -54,12 +55,43 @@ const showCreateForm = ref(false)
 const isDrawerOpen = ref(false)
 const isDragOver = ref(false)
 const selectedFileId = ref('')
-const activeKnowledgeTab = ref<'graph' | 'list' | 'overview'>('graph')
+const activeKnowledgeTab = ref<'graph' | 'list' | 'overview' | 'evaluation'>('graph')
 const activeKnowledgeStat = ref<'all' | 'files' | 'indexed' | 'failed' | 'chunks'>('all')
 const knowledgeFileStatusFilter = ref<'all' | 'indexed' | 'failed'>('all')
+const showGraphChunks = ref(false)
+const graphChunkLimit = ref(50)
 const retrievalDebugQuery = ref('')
+const retrievalDebugTopK = ref(6)
 const retrievalDebugResult = ref<RetrievalDebugQueryResponse | null>(null)
 const expandedChunkIds = ref<Set<string>>(new Set())
+const isRunningRetrievalEval = ref(false)
+const retrievalEvalError = ref('')
+const retrievalEvalRawCases = ref([
+  '查一下任务书里面有什么东西',
+  '帮我查一下仓库管理模块的用例|任务书|仓库管理员用例',
+  '入库管理有哪些操作',
+].join('\n'))
+const retrievalEvalResults = ref<RetrievalEvalResult[]>([])
+const INDEX_POLL_INTERVAL_MS = 3000
+const INDEX_POLL_MAX_MS = 10 * 60 * 1000
+let indexPollingTimer: number | undefined
+let indexPollingStartedAt = 0
+
+interface RetrievalEvalCase {
+  id: string
+  query: string
+  expectedFilename: string
+  expectedSection: string
+}
+
+interface RetrievalEvalResult extends RetrievalEvalCase {
+  response: RetrievalDebugQueryResponse | null
+  elapsedMs: number
+  error: string
+  filenameHit: boolean | null
+  sectionHit: boolean | null
+  topScore: number | null
+}
 
 const { t } = useI18n()
 const { confirm } = useDialog()
@@ -376,6 +408,28 @@ const recentUpdates = computed(() => {
   }))
 })
 
+const retrievalEvalSummary = computed(() => {
+  const results = retrievalEvalResults.value
+  const finished = results.filter((item) => !item.error)
+  const filenameEvaluable = finished.filter((item) => item.filenameHit !== null)
+  const sectionEvaluable = finished.filter((item) => item.sectionHit !== null)
+  const filenameHits = filenameEvaluable.filter((item) => item.filenameHit).length
+  const sectionHits = sectionEvaluable.filter((item) => item.sectionHit).length
+
+  return {
+    total: results.length,
+    succeeded: finished.length,
+    failed: results.length - finished.length,
+    filenameEvaluable: filenameEvaluable.length,
+    sectionEvaluable: sectionEvaluable.length,
+    filenameRecall: filenameEvaluable.length ? filenameHits / filenameEvaluable.length : null,
+    sectionRecall: sectionEvaluable.length ? sectionHits / sectionEvaluable.length : null,
+    averageTopScore: finished.length
+      ? finished.reduce((total, item) => total + (item.topScore ?? 0), 0) / finished.length
+      : null,
+  }
+})
+
 const activeTabClass = 'border-blue-600 text-blue-600 dark:border-blue-400 dark:text-blue-300'
 const inactiveTabClass = 'border-transparent text-slate-500 hover:text-slate-800 dark:text-gray-400 dark:hover:text-gray-100'
 
@@ -496,8 +550,9 @@ async function loadKnowledgeGraph(id: string) {
   graphError.value = ''
 
   try {
+    const safeChunkLimit = Math.min(Math.max(Number(graphChunkLimit.value) || 0, 1), 500)
     knowledgeGraph.value = await knowledgeApi.getGraph(id, {
-      chunk_limit: 120,
+      chunk_limit: showGraphChunks.value ? safeChunkLimit : 0,
     })
     selectedGraphNode.value = knowledgeGraph.value.nodes.find((node) => node.id === selectedGraphNode.value?.id)
       ?? knowledgeGraph.value.nodes[0]
@@ -509,6 +564,12 @@ async function loadKnowledgeGraph(id: string) {
     graphError.value = getErrorMessage(error)
   } finally {
     isLoadingGraph.value = false
+  }
+}
+
+function handleGraphChunkVisibilityChange() {
+  if (selectedKnowledge.value) {
+    void loadKnowledgeGraph(selectedKnowledge.value.id)
   }
 }
 
@@ -541,7 +602,7 @@ async function handleRunRetrievalDebug() {
     retrievalDebugResult.value = await knowledgeApi.debugQuery({
       knowledgeId: selectedKnowledge.value.id,
       query: retrievalDebugQuery.value.trim(),
-      k: 6,
+      k: retrievalDebugTopK.value,
     })
   } catch (error) {
     retrievalDebugResult.value = null
@@ -549,6 +610,150 @@ async function handleRunRetrievalDebug() {
   } finally {
     isRunningRetrievalDebug.value = false
   }
+}
+
+function parseRetrievalEvalCases() {
+  return retrievalEvalRawCases.value
+    .split(/\r?\n/)
+    .map((line, index) => {
+      const [query = '', expectedFilename = '', expectedSection = ''] = line
+        .split('|')
+        .map((part) => part.trim())
+
+      return {
+        id: `case-${index + 1}`,
+        query,
+        expectedFilename,
+        expectedSection,
+      }
+    })
+    .filter((item) => item.query)
+}
+
+function metadataText(metadata: Record<string, unknown>, keys: string[]) {
+  return keys
+    .map((key) => metadata[key])
+    .filter((value) => value !== null && value !== undefined)
+    .map((value) => Array.isArray(value) ? value.join(' ') : String(value))
+    .join(' ')
+}
+
+function getRetrievalItemFilename(item: RetrievalDebugQueryResultItem) {
+  return metadataText(item.metadata, ['filename', 'file_name', 'source_filename', 'document_name'])
+}
+
+function getRetrievalItemSectionText(item: RetrievalDebugQueryResultItem) {
+  return [
+    metadataText(item.metadata, [
+      'section',
+      'section_title',
+      'heading',
+      'heading_path',
+      'parent_heading',
+      'chapter',
+      'title',
+    ]),
+    item.content,
+  ].join(' ')
+}
+
+function includesKeyword(text: string, keyword: string) {
+  const normalizedKeyword = keyword.trim().toLowerCase()
+  if (!normalizedKeyword) {
+    return null
+  }
+  return text.toLowerCase().includes(normalizedKeyword)
+}
+
+function evaluateRetrievalHit(
+  items: RetrievalDebugQueryResultItem[],
+  expected: string,
+  textGetter: (item: RetrievalDebugQueryResultItem) => string
+) {
+  if (!expected.trim()) {
+    return null
+  }
+  return items.some((item) => includesKeyword(textGetter(item), expected) === true)
+}
+
+function getRetrievalEvalStatusClass(value: boolean | null) {
+  if (value === true) {
+    return 'bg-emerald-50 text-emerald-700 ring-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-200 dark:ring-emerald-900/50'
+  }
+  if (value === false) {
+    return 'bg-red-50 text-red-700 ring-red-100 dark:bg-red-950/40 dark:text-red-200 dark:ring-red-900/50'
+  }
+  return 'bg-slate-100 text-slate-600 ring-slate-200 dark:bg-gray-800 dark:text-gray-300 dark:ring-gray-700'
+}
+
+function getRetrievalEvalStatusLabel(value: boolean | null) {
+  if (value === true) {
+    return '命中'
+  }
+  if (value === false) {
+    return '未命中'
+  }
+  return '未设置'
+}
+
+function formatPercent(value: number | null) {
+  return value === null ? '-' : `${Math.round(value * 1000) / 10}%`
+}
+
+function formatScore(value: number | null) {
+  return typeof value === 'number' ? value.toFixed(3) : '-'
+}
+
+async function handleRunRetrievalEvaluation() {
+  if (!selectedKnowledge.value || isRunningRetrievalEval.value) {
+    return
+  }
+
+  const cases = parseRetrievalEvalCases()
+  if (!cases.length) {
+    retrievalEvalError.value = '请至少填写一个测评问题'
+    return
+  }
+
+  isRunningRetrievalEval.value = true
+  retrievalEvalError.value = ''
+  retrievalEvalResults.value = []
+
+  for (const evalCase of cases) {
+    const startedAt = performance.now()
+    try {
+      const response = await knowledgeApi.debugQuery({
+        knowledgeId: selectedKnowledge.value.id,
+        query: evalCase.query,
+        k: retrievalDebugTopK.value,
+      })
+      const result: RetrievalEvalResult = {
+        ...evalCase,
+        response,
+        elapsedMs: Math.round(performance.now() - startedAt),
+        error: '',
+        filenameHit: evaluateRetrievalHit(response.items, evalCase.expectedFilename, getRetrievalItemFilename),
+        sectionHit: evaluateRetrievalHit(response.items, evalCase.expectedSection, getRetrievalItemSectionText),
+        topScore: response.items[0]?.score ?? null,
+      }
+      retrievalEvalResults.value = [...retrievalEvalResults.value, result]
+    } catch (error) {
+      retrievalEvalResults.value = [
+        ...retrievalEvalResults.value,
+        {
+          ...evalCase,
+          response: null,
+          elapsedMs: Math.round(performance.now() - startedAt),
+          error: getErrorMessage(error),
+          filenameHit: null,
+          sectionHit: null,
+          topScore: null,
+        },
+      ]
+    }
+  }
+
+  isRunningRetrievalEval.value = false
 }
 
 async function handleCreateKnowledge() {
@@ -657,9 +862,10 @@ async function attachFile(fileId: string) {
 
   try {
     await knowledgeApi.addFile(selectedKnowledge.value.id, { file_id: fileId })
-    await refreshKnowledgeIndexPanels()
+    await loadKnowledgeDetail(selectedKnowledge.value.id)
+    startKnowledgeIndexPolling()
     selectedFileId.value = ''
-    toast.success(t('knowledge.messages.fileAttached'))
+    toast.success('文件已加入知识库，后台索引已开始')
   } catch (error) {
     toast.error(getErrorMessage(error))
   }
@@ -691,6 +897,49 @@ async function refreshKnowledgeIndexPanels() {
   await loadKnowledgeChunks(selectedKnowledge.value.id)
   await loadKnowledgeGraph(selectedKnowledge.value.id)
   await loadKnowledgeRelations(selectedKnowledge.value.id)
+}
+
+function hasProcessingKnowledgeFiles() {
+  return knowledgeFiles.value.some((file) => getFileEffectiveStatus(file) === 'processing')
+}
+
+function stopKnowledgeIndexPolling() {
+  if (indexPollingTimer !== undefined) {
+    window.clearTimeout(indexPollingTimer)
+    indexPollingTimer = undefined
+  }
+}
+
+function scheduleKnowledgeIndexPolling() {
+  stopKnowledgeIndexPolling()
+  indexPollingTimer = window.setTimeout(() => {
+    void pollKnowledgeIndexStatus()
+  }, INDEX_POLL_INTERVAL_MS)
+}
+
+function startKnowledgeIndexPolling() {
+  indexPollingStartedAt = Date.now()
+  scheduleKnowledgeIndexPolling()
+}
+
+async function pollKnowledgeIndexStatus() {
+  if (!selectedKnowledge.value) {
+    stopKnowledgeIndexPolling()
+    return
+  }
+
+  const knowledgeId = selectedKnowledge.value.id
+  await loadKnowledgeDetail(knowledgeId)
+
+  if (hasProcessingKnowledgeFiles() && Date.now() - indexPollingStartedAt < INDEX_POLL_MAX_MS) {
+    scheduleKnowledgeIndexPolling()
+    return
+  }
+
+  stopKnowledgeIndexPolling()
+  await loadKnowledgeChunks(knowledgeId)
+  await loadKnowledgeGraph(knowledgeId)
+  await loadKnowledgeRelations(knowledgeId)
 }
 
 async function handleCreateKnowledgeRelation() {
@@ -748,8 +997,9 @@ async function handleReindexKnowledge() {
   isReindexing.value = true
   try {
     await knowledgeApi.reindex(selectedKnowledge.value.id)
-    await refreshKnowledgeIndexPanels()
-    toast.success('知识库索引已重建')
+    await loadKnowledgeDetail(selectedKnowledge.value.id)
+    startKnowledgeIndexPolling()
+    toast.success('知识库索引重建已开始')
   } catch (error) {
     toast.error(getErrorMessage(error))
   } finally {
@@ -765,8 +1015,9 @@ async function handleRetryKnowledgeFile(fileId: string) {
   retryingFileIds.value = [...retryingFileIds.value, fileId]
   try {
     await knowledgeApi.updateFile(selectedKnowledge.value.id, { file_id: fileId })
-    await refreshKnowledgeIndexPanels()
-    toast.success('文件索引已重试')
+    await loadKnowledgeDetail(selectedKnowledge.value.id)
+    startKnowledgeIndexPolling()
+    toast.success('文件索引重试已开始')
   } catch (error) {
     toast.error(getErrorMessage(error))
   } finally {
@@ -793,9 +1044,8 @@ async function handleUploadFiles(files: File[]) {
     }
 
     await loadKnowledgeDetail(selectedKnowledge.value.id)
-    await loadKnowledgeChunks(selectedKnowledge.value.id)
-    await loadKnowledgeGraph(selectedKnowledge.value.id)
-    toast.success(t('knowledge.messages.fileUploaded'))
+    startKnowledgeIndexPolling()
+    toast.success('文件已上传，后台索引已开始')
   } catch (error) {
     toast.error(getErrorMessage(error))
   } finally {
@@ -1047,6 +1297,8 @@ watch(selectedKnowledgeId, (id) => {
   void loadKnowledgeRelations(id)
   retrievalDebugResult.value = null
   retrievalDebugError.value = ''
+  retrievalEvalResults.value = []
+  retrievalEvalError.value = ''
 })
 
 watch(isDrawerOpen, (open) => {
@@ -1058,6 +1310,10 @@ watch(isDrawerOpen, (open) => {
 onMounted(() => {
   void membershipStore.loadMe().catch(() => undefined)
   void loadKnowledgeBases()
+})
+
+onBeforeUnmount(() => {
+  stopKnowledgeIndexPolling()
 })
 </script>
 
@@ -1209,6 +1465,14 @@ onMounted(() => {
           >
             数据概览
           </button>
+          <button
+            type="button"
+            class="border-b-2 px-3 py-4 text-sm font-medium transition"
+            :class="activeKnowledgeTab === 'evaluation' ? activeTabClass : inactiveTabClass"
+            @click="activeKnowledgeTab = 'evaluation'"
+          >
+            检索测评
+          </button>
         </div>
 
         <div v-if="activeKnowledgeTab === 'graph'" class="grid min-h-[38rem] grid-cols-1 lg:grid-cols-[13rem_minmax(0,1fr)_18rem]">
@@ -1262,6 +1526,40 @@ onMounted(() => {
           </aside>
 
           <section class="min-w-0 p-4">
+            <div class="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 dark:border-gray-800 dark:bg-gray-950">
+              <div class="min-w-0">
+                <div class="text-sm font-medium text-slate-900 dark:text-gray-100">
+                  {{ showGraphChunks ? 'Chunk 视图' : '文件级视图' }}
+                </div>
+                <div class="mt-1 text-xs text-slate-500 dark:text-gray-400">
+                  默认隐藏 Chunk 节点，避免大文档图谱渲染卡顿。
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center gap-3">
+                <label class="inline-flex items-center gap-2 text-sm text-slate-600 dark:text-gray-300">
+                  <input
+                    v-model="showGraphChunks"
+                    type="checkbox"
+                    class="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                    @change="handleGraphChunkVisibilityChange"
+                  />
+                  显示 Chunk
+                </label>
+                <label class="flex items-center gap-2 text-sm text-slate-600 dark:text-gray-300">
+                  <span>上限</span>
+                  <input
+                    v-model.number="graphChunkLimit"
+                    type="number"
+                    min="1"
+                    max="500"
+                    class="h-9 w-20 rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-blue-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-800 dark:bg-gray-950 dark:text-gray-100"
+                    :disabled="!showGraphChunks"
+                    @change="handleGraphChunkVisibilityChange"
+                    @blur="handleGraphChunkVisibilityChange"
+                  />
+                </label>
+              </div>
+            </div>
             <KnowledgeGraph
               :graph="knowledgeGraph"
               :loading="isLoadingGraph"
@@ -1384,6 +1682,152 @@ onMounted(() => {
           </button>
         </div>
 
+        <div v-else-if="activeKnowledgeTab === 'evaluation'" class="grid gap-5 p-5 xl:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]">
+          <section class="rounded-2xl border border-slate-200 bg-white p-5 dark:border-gray-800 dark:bg-gray-950">
+            <div class="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <h3 class="font-medium text-slate-900 dark:text-gray-100">真实检索链路测评</h3>
+                <p class="mt-1 text-sm leading-6 text-slate-500 dark:text-gray-400">
+                  对当前知识库逐条调用后端 debug 检索接口，直接验证 dense、sparse、hybrid、窗口扩展和 rerank 后的线上结果。
+                </p>
+              </div>
+              <label class="block w-28">
+                <span class="mb-1 block text-xs font-medium text-slate-500 dark:text-gray-400">Top K</span>
+                <input
+                  v-model.number="retrievalDebugTopK"
+                  type="number"
+                  min="1"
+                  max="50"
+                  class="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500 dark:border-gray-800 dark:bg-gray-950 dark:text-gray-100"
+                />
+              </label>
+            </div>
+
+            <label class="mt-5 block">
+              <span class="mb-2 block text-sm font-medium text-slate-700 dark:text-gray-200">测评用例</span>
+              <textarea
+                v-model="retrievalEvalRawCases"
+                rows="9"
+                class="w-full resize-y rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm leading-6 outline-none focus:border-blue-500 dark:border-gray-800 dark:bg-gray-950 dark:text-gray-100"
+                placeholder="问题|期望文件关键词|期望章节关键词"
+              ></textarea>
+            </label>
+
+            <div class="mt-3 rounded-xl bg-slate-50 px-4 py-3 text-xs leading-5 text-slate-500 dark:bg-gray-900 dark:text-gray-400">
+              每行一个用例。只填问题时只展示候选；填写期望文件或章节关键词时，会计算文件命中率和章节命中率。
+            </div>
+
+            <div class="mt-5 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                class="rounded-2xl bg-slate-900 px-5 py-3 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-60 dark:bg-white dark:text-slate-900"
+                :disabled="isRunningRetrievalEval || !selectedKnowledge"
+                @click="handleRunRetrievalEvaluation"
+              >
+                {{ isRunningRetrievalEval ? '测评中...' : '开始测评' }}
+              </button>
+              <span class="text-sm text-slate-500 dark:text-gray-400">
+                当前知识库：{{ selectedKnowledge?.name || '-' }}
+              </span>
+            </div>
+
+            <div v-if="retrievalEvalError" class="mt-4 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-600 dark:bg-red-950/40 dark:text-red-300">
+              {{ retrievalEvalError }}
+            </div>
+          </section>
+
+          <section class="rounded-2xl border border-slate-200 bg-white p-5 dark:border-gray-800 dark:bg-gray-950">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <h3 class="font-medium text-slate-900 dark:text-gray-100">测评结果</h3>
+              <span class="text-xs text-slate-400 dark:text-gray-500">{{ retrievalEvalSummary.total }} cases</span>
+            </div>
+
+            <div class="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div class="rounded-xl bg-slate-50 px-4 py-3 dark:bg-gray-900">
+                <div class="text-xs text-slate-500 dark:text-gray-400">成功 / 失败</div>
+                <div class="mt-1 text-lg font-semibold text-slate-900 dark:text-gray-100">
+                  {{ retrievalEvalSummary.succeeded }} / {{ retrievalEvalSummary.failed }}
+                </div>
+              </div>
+              <div class="rounded-xl bg-slate-50 px-4 py-3 dark:bg-gray-900">
+                <div class="text-xs text-slate-500 dark:text-gray-400">文件命中率</div>
+                <div class="mt-1 text-lg font-semibold text-slate-900 dark:text-gray-100">
+                  {{ formatPercent(retrievalEvalSummary.filenameRecall) }}
+                </div>
+              </div>
+              <div class="rounded-xl bg-slate-50 px-4 py-3 dark:bg-gray-900">
+                <div class="text-xs text-slate-500 dark:text-gray-400">章节命中率</div>
+                <div class="mt-1 text-lg font-semibold text-slate-900 dark:text-gray-100">
+                  {{ formatPercent(retrievalEvalSummary.sectionRecall) }}
+                </div>
+              </div>
+              <div class="rounded-xl bg-slate-50 px-4 py-3 dark:bg-gray-900">
+                <div class="text-xs text-slate-500 dark:text-gray-400">平均 Top 分数</div>
+                <div class="mt-1 text-lg font-semibold text-slate-900 dark:text-gray-100">
+                  {{ formatScore(retrievalEvalSummary.averageTopScore) }}
+                </div>
+              </div>
+            </div>
+
+            <div v-if="!retrievalEvalResults.length" class="mt-8 rounded-xl border border-dashed border-slate-200 py-12 text-center text-sm text-slate-500 dark:border-gray-800 dark:text-gray-400">
+              还没有测评结果。
+            </div>
+
+            <div v-else class="mt-5 max-h-[35rem] space-y-4 overflow-y-auto pr-1">
+              <article
+                v-for="result in retrievalEvalResults"
+                :key="result.id"
+                class="rounded-2xl border border-slate-200 bg-white p-4 dark:border-gray-800 dark:bg-gray-950"
+              >
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                  <div class="min-w-0">
+                    <div class="text-sm font-semibold text-slate-900 dark:text-gray-100">{{ result.query }}</div>
+                    <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-gray-400">
+                      <span>{{ result.elapsedMs }}ms</span>
+                      <span>·</span>
+                      <span>{{ result.response?.items.length ?? 0 }} hits</span>
+                      <span>·</span>
+                      <span>top {{ formatScore(result.topScore) }}</span>
+                    </div>
+                  </div>
+                  <div class="flex shrink-0 flex-wrap gap-2">
+                    <span class="rounded-full px-2.5 py-1 text-xs font-medium ring-1" :class="getRetrievalEvalStatusClass(result.filenameHit)">
+                      文件 {{ getRetrievalEvalStatusLabel(result.filenameHit) }}
+                    </span>
+                    <span class="rounded-full px-2.5 py-1 text-xs font-medium ring-1" :class="getRetrievalEvalStatusClass(result.sectionHit)">
+                      章节 {{ getRetrievalEvalStatusLabel(result.sectionHit) }}
+                    </span>
+                  </div>
+                </div>
+
+                <div v-if="result.error" class="mt-3 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-600 dark:bg-red-950/40 dark:text-red-300">
+                  {{ result.error }}
+                </div>
+
+                <div v-else class="mt-4 space-y-3">
+                  <div
+                    v-for="(item, index) in (result.response?.items ?? []).slice(0, 5)"
+                    :key="`${result.id}-${index}-${item.metadata?.embedding_ref ?? 'hit'}`"
+                    class="rounded-xl bg-slate-50 p-3 dark:bg-gray-900"
+                  >
+                    <div class="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-gray-400">
+                      <span class="rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-200">
+                        #{{ index + 1 }} · {{ formatScore(item.score) }}
+                      </span>
+                      <span>{{ String(item.metadata?.filename ?? item.metadata?.file_id ?? '-') }}</span>
+                      <span>·</span>
+                      <span>{{ String(item.metadata?.retriever_provider ?? 'retriever') }}</span>
+                      <span>·</span>
+                      <span>chunk {{ String(item.metadata?.chunk_start ?? item.metadata?.chunk_no ?? '-') }}</span>
+                    </div>
+                    <div class="mt-2 line-clamp-3 text-sm leading-6 text-slate-700 dark:text-gray-200">{{ item.content }}</div>
+                  </div>
+                </div>
+              </article>
+            </div>
+          </section>
+        </div>
+
         <div v-else class="grid gap-5 p-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
           <section class="rounded-2xl border border-slate-200 bg-white p-5 dark:border-gray-800 dark:bg-gray-950">
             <div class="mb-4 flex items-center justify-between">
@@ -1432,8 +1876,23 @@ onMounted(() => {
                 :key="`${index}-${item.metadata?.embedding_ref ?? 'match'}`"
                 class="rounded-xl bg-slate-50 p-4 dark:bg-gray-900"
               >
-                <div class="text-xs font-medium text-emerald-600 dark:text-emerald-300">
-                  score {{ typeof item.score === 'number' ? item.score.toFixed(3) : '--' }}
+                <div class="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-gray-400">
+                  <span class="rounded-full bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-200">
+                    score {{ typeof item.score === 'number' ? item.score.toFixed(3) : '--' }}
+                  </span>
+                  <span>{{ String(item.metadata?.retriever_provider ?? 'vector') }}</span>
+                  <span v-if="item.metadata?.sparse_algorithm">· {{ String(item.metadata.sparse_algorithm) }}</span>
+                  <span>·</span>
+                  <span>
+                    chunk
+                    {{ String(item.metadata?.chunk_start ?? item.metadata?.chunk_no ?? '-') }}
+                    <template v-if="item.metadata?.chunk_end && item.metadata.chunk_end !== item.metadata?.chunk_start">
+                      -{{ String(item.metadata.chunk_end) }}
+                    </template>
+                  </span>
+                  <span v-if="item.metadata?.window_expanded" class="rounded-full bg-blue-50 px-2.5 py-1 font-medium text-blue-700 dark:bg-blue-950/40 dark:text-blue-200">
+                    window +{{ String(item.metadata?.window_expanded_items ?? 0) }}
+                  </span>
                 </div>
                 <div class="mt-2 line-clamp-4 text-sm leading-6 text-slate-700 dark:text-gray-200">{{ item.content }}</div>
               </div>
@@ -1595,14 +2054,38 @@ onMounted(() => {
                     以知识库、文件和 chunk 为节点展示索引结构，用于排查文件覆盖、切片数量和 RAG 来源链路。
                   </p>
                 </div>
-                <button
-                  type="button"
-                  class="rounded-xl border border-gray-300 px-3 py-2 text-xs font-medium text-gray-700 transition hover:border-blue-500 hover:text-blue-600 disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-700 dark:text-gray-200 dark:hover:border-blue-400 dark:hover:text-blue-300"
-                  :disabled="isLoadingGraph || !selectedKnowledge"
-                  @click="selectedKnowledge && loadKnowledgeGraph(selectedKnowledge.id)"
-                >
-                  {{ isLoadingGraph ? '刷新中...' : '刷新图谱' }}
-                </button>
+                <div class="flex flex-wrap items-center gap-3">
+                  <label class="inline-flex items-center gap-2 text-sm text-slate-600 dark:text-gray-300">
+                    <input
+                      v-model="showGraphChunks"
+                      type="checkbox"
+                      class="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                      @change="handleGraphChunkVisibilityChange"
+                    />
+                    显示 Chunk
+                  </label>
+                  <label class="flex items-center gap-2 text-sm text-slate-600 dark:text-gray-300">
+                    <span>上限</span>
+                    <input
+                      v-model.number="graphChunkLimit"
+                      type="number"
+                      min="1"
+                      max="500"
+                      class="h-9 w-20 rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-blue-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-800 dark:bg-gray-950 dark:text-gray-100"
+                      :disabled="!showGraphChunks"
+                      @change="handleGraphChunkVisibilityChange"
+                      @blur="handleGraphChunkVisibilityChange"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    class="rounded-xl border border-gray-300 px-3 py-2 text-xs font-medium text-gray-700 transition hover:border-blue-500 hover:text-blue-600 disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-700 dark:text-gray-200 dark:hover:border-blue-400 dark:hover:text-blue-300"
+                    :disabled="isLoadingGraph || !selectedKnowledge"
+                    @click="selectedKnowledge && loadKnowledgeGraph(selectedKnowledge.id)"
+                  >
+                    {{ isLoadingGraph ? '刷新中...' : '刷新图谱' }}
+                  </button>
+                </div>
               </div>
 
               <KnowledgeGraph
@@ -2019,9 +2502,23 @@ onMounted(() => {
                     <span class="rounded-full bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-200">
                       score {{ typeof item.score === 'number' ? item.score.toFixed(3) : '--' }}
                     </span>
+                    <span class="rounded-full bg-blue-50 px-2.5 py-1 font-medium text-blue-700 dark:bg-blue-950/40 dark:text-blue-200">
+                      {{ String(item.metadata?.retriever_provider ?? 'vector') }}
+                    </span>
+                    <span v-if="item.metadata?.sparse_score" class="rounded-full bg-amber-50 px-2.5 py-1 font-medium text-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
+                      sparse {{ Number(item.metadata.sparse_score).toFixed(3) }}
+                    </span>
                     <span>{{ String(item.metadata?.filename ?? item.metadata?.file_id ?? '-') }}</span>
                     <span>·</span>
-                    <span>chunk #{{ String(item.metadata?.chunk_no ?? '-') }}</span>
+                    <span>
+                      chunk #{{ String(item.metadata?.chunk_start ?? item.metadata?.chunk_no ?? '-') }}
+                      <template v-if="item.metadata?.chunk_end && item.metadata.chunk_end !== item.metadata?.chunk_start">
+                        -{{ String(item.metadata.chunk_end) }}
+                      </template>
+                    </span>
+                    <span v-if="item.metadata?.window_expanded" class="rounded-full bg-indigo-50 px-2.5 py-1 font-medium text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-200">
+                      window +{{ String(item.metadata?.window_expanded_items ?? 0) }}
+                    </span>
                   </div>
                   <div class="mt-3 whitespace-pre-wrap break-words text-sm leading-7 text-gray-800 dark:text-gray-200">
                     {{ item.content }}
@@ -2030,7 +2527,9 @@ onMounted(() => {
                     <div>knowledge_id: {{ String(item.metadata?.knowledge_id ?? '-') }}</div>
                     <div>file_id: {{ String(item.metadata?.file_id ?? '-') }}</div>
                     <div>embedding_ref: {{ String(item.metadata?.embedding_ref ?? '-') }}</div>
-                    <div>neighbor_expanded: {{ String(item.metadata?.neighbor_expanded ?? false) }}</div>
+                    <div>window_expanded: {{ String(item.metadata?.window_expanded ?? false) }}</div>
+                    <div>window_expanded_items: {{ String(item.metadata?.window_expanded_items ?? 0) }}</div>
+                    <div>sparse_algorithm: {{ String(item.metadata?.sparse_algorithm ?? '-') }}</div>
                   </div>
                 </div>
               </div>

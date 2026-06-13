@@ -475,315 +475,316 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="flex h-full w-full flex-col">
+  <div class="flex h-full w-full flex-col bg-gray-50 dark:bg-gray-950">
     <AdminTopNav />
 
-    <main class="mx-auto flex h-full w-full max-w-7xl flex-col px-4 py-4 lg:px-6">
-      <div class="mb-4 flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-        <div>
-          <h1 class="text-2xl font-semibold text-gray-900 dark:text-gray-100">渠道商管理</h1>
-          <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-            维护 OpenAI 兼容供应商、默认渠道和启用状态，新增渠道时可直接拉取并导入供应商模型。
-          </p>
-        </div>
-
-        <button
-          type="button"
-          class="inline-flex h-10 items-center justify-center rounded-full bg-gray-950 px-4 text-sm font-medium text-white transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-white dark:text-gray-950 dark:hover:bg-gray-100"
-          :disabled="isSaving"
-          @click="beginAddChannel"
-        >
-          新增渠道商
-        </button>
-      </div>
-
-      <section class="mb-4 grid gap-3 md:grid-cols-3">
-        <div class="rounded-2xl border border-gray-200 bg-white px-5 py-4 dark:border-gray-800 dark:bg-gray-950">
-          <div class="text-xs text-gray-500 dark:text-gray-400">渠道商总数</div>
-          <div class="mt-2 text-2xl font-semibold text-gray-950 dark:text-gray-100">{{ channels.length }}</div>
-        </div>
-        <div class="rounded-2xl border border-gray-200 bg-white px-5 py-4 dark:border-gray-800 dark:bg-gray-950">
-          <div class="text-xs text-gray-500 dark:text-gray-400">启用渠道</div>
-          <div class="mt-2 text-2xl font-semibold text-emerald-600 dark:text-emerald-400">{{ enabledChannelCount }}</div>
-        </div>
-        <div class="rounded-2xl border border-gray-200 bg-white px-5 py-4 dark:border-gray-800 dark:bg-gray-950">
-          <div class="text-xs text-gray-500 dark:text-gray-400">禁用渠道</div>
-          <div class="mt-2 text-2xl font-semibold text-gray-500 dark:text-gray-400">{{ disabledChannelCount }}</div>
+    <main class="mx-auto flex h-full w-full max-w-7xl flex-col gap-4 px-4 py-4 lg:px-6">
+      <!-- Header Section -->
+      <section class="rounded-xl border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900">
+        <div class="flex flex-col gap-3 border-b border-gray-200 px-4 py-4 dark:border-gray-800 lg:flex-row lg:items-start lg:justify-between">
+          <div>
+            <div class="text-xs font-semibold uppercase tracking-[0.14em] text-gray-400 dark:text-gray-500">Infrastructure Admin</div>
+            <h1 class="mt-2 text-2xl font-semibold text-gray-900 dark:text-gray-100">渠道商管理</h1>
+            <p class="mt-2 max-w-2xl text-sm leading-6 text-gray-500 dark:text-gray-400">
+              高效维护 OpenAI 兼容供应商与默认渠道。新增渠道时支持即时拉取并自动化导入模型广场。
+            </p>
+          </div>
+          <button
+            type="button"
+            class="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-white dark:text-slate-900 dark:hover:bg-gray-100"
+            :disabled="isSaving"
+            @click="beginAddChannel"
+          >
+            新增渠道商
+          </button>
         </div>
       </section>
 
-      <div
-        v-if="isLoading"
-        class="rounded-2xl border border-gray-200 bg-white p-8 text-center text-sm text-gray-500 dark:border-gray-800 dark:bg-gray-950 dark:text-gray-400"
-      >
-        正在加载渠道商...
-      </div>
+      <!-- Stats Grid -->
+      <section class="grid gap-4 md:grid-cols-3">
+        <div class="rounded-xl border border-gray-200 bg-white p-4 shadow-sm dark:border-gray-800 dark:bg-gray-900">
+          <div class="text-xs uppercase tracking-[0.12em] text-gray-400">渠道商总数</div>
+          <div class="mt-2 text-2xl font-semibold text-gray-900 dark:text-gray-100">{{ channels.length }}</div>
+        </div>
+        <div class="rounded-xl border border-emerald-200 bg-emerald-50 p-4 shadow-sm dark:border-emerald-900/60 dark:bg-emerald-950/20">
+          <div class="text-xs uppercase tracking-[0.12em] text-emerald-600 dark:text-emerald-300">已启用</div>
+          <div class="mt-2 text-2xl font-semibold text-emerald-900 dark:text-emerald-100">{{ enabledChannelCount }}</div>
+        </div>
+        <div class="rounded-xl border border-slate-200 bg-slate-50 p-4 shadow-sm dark:border-slate-800 dark:bg-gray-900">
+          <div class="text-xs uppercase tracking-[0.12em] text-slate-500 dark:text-slate-400">已禁用</div>
+          <div class="mt-2 text-2xl font-semibold text-slate-900 dark:text-slate-100">{{ disabledChannelCount }}</div>
+        </div>
+      </section>
 
-      <div
-        v-else-if="loadError"
-        class="rounded-2xl bg-red-50 px-5 py-4 text-sm text-red-600 dark:bg-red-950/40 dark:text-red-300"
-      >
+      <div v-if="loadError" class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
         {{ loadError }}
       </div>
 
-      <div v-else class="space-y-4">
-        <section class="rounded-2xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-950">
-          <div class="border-b border-gray-200 px-5 py-4 dark:border-gray-800">
-            <h2 class="text-base font-semibold text-gray-950 dark:text-gray-100">渠道商列表</h2>
-          </div>
+      <div v-if="isLoading" class="rounded-xl border border-gray-200 bg-white px-4 py-8 text-center text-sm text-gray-500 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-400">
+        正在同步渠道数据...
+      </div>
 
-          <div v-if="!channels.length" class="px-5 py-12 text-center text-sm text-gray-500 dark:text-gray-400">
-            还没有已保存的渠道商
-          </div>
+      <!-- Main Content Area -->
+      <section v-else class="rounded-xl border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900">
+        <div class="border-b border-gray-200 px-4 py-3 dark:border-gray-800">
+          <h2 class="text-base font-semibold text-gray-900 dark:text-gray-100">渠道商列表</h2>
+        </div>
 
-          <div v-else class="divide-y divide-gray-100 dark:divide-gray-800">
-            <article v-for="item in channels" :key="item.id" class="p-5">
-              <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-                <div class="min-w-0">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <span
-                      class="h-2 w-2 rounded-full"
-                      :class="item.enabled !== false ? 'bg-emerald-500' : 'bg-gray-400'"
-                    ></span>
-                    <span class="font-medium text-gray-950 dark:text-gray-100">{{ item.name }}</span>
+        <div v-if="!channels.length" class="px-4 py-12 text-center text-sm text-gray-500 dark:text-gray-400">
+          尚未配置任何渠道商
+        </div>
+
+        <div v-else class="overflow-x-auto">
+          <table class="min-w-full divide-y divide-gray-200 text-sm dark:divide-gray-800">
+            <thead class="bg-gray-50 text-left text-xs font-semibold uppercase tracking-[0.12em] text-gray-500 dark:bg-gray-950/70 dark:text-gray-400">
+              <tr>
+                <th class="px-4 py-3">渠道名称</th>
+                <th class="px-4 py-3">状态</th>
+                <th class="px-4 py-3">Base URL</th>
+                <th class="px-4 py-3">ID</th>
+                <th class="px-4 py-3 text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-200 dark:divide-gray-800">
+              <tr
+                v-for="item in channels"
+                :key="item.id"
+                class="hover:bg-gray-50 dark:hover:bg-gray-950/40"
+              >
+                <td class="px-4 py-4">
+                  <div class="flex items-center gap-2">
+                    <span class="font-medium text-gray-900 dark:text-gray-100">{{ item.name }}</span>
                     <span
                       v-if="defaultChannelId === item.id"
-                      class="rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:bg-blue-950/40 dark:text-blue-200"
+                      class="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-blue-600 dark:bg-blue-500/10 dark:text-blue-400"
                     >
-                      默认
-                    </span>
-                    <span class="text-xs text-gray-400 dark:text-gray-500">
-                      {{ item.enabled !== false ? '已启用' : '已禁用' }}
+                      Default
                     </span>
                   </div>
-                  <div class="mt-1 truncate text-xs text-gray-500 dark:text-gray-400">{{ item.baseUrl }}</div>
-                  <div class="mt-1 text-[11px] text-gray-400 dark:text-gray-500">ID: {{ item.id }}</div>
-                </div>
-
-                <div class="flex shrink-0 flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    class="rounded-full border border-gray-200 px-3 py-1.5 text-xs font-medium text-gray-600 transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-800 dark:text-gray-300 dark:hover:border-blue-900 dark:hover:bg-blue-950/30"
-                    :disabled="isSaving || defaultChannelId === item.id"
-                    @click="setDefaultChannel(item.id)"
-                  >
-                    设为默认
-                  </button>
-                  <button
-                    type="button"
-                    class="rounded-full border px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50"
+                </td>
+                <td class="px-4 py-4">
+                  <span
+                    class="inline-flex rounded-full border px-2.5 py-1 text-xs font-medium"
                     :class="item.enabled !== false
-                      ? 'border-amber-200 text-amber-700 hover:bg-amber-50 dark:border-amber-900/70 dark:text-amber-300 dark:hover:bg-amber-950/30'
-                      : 'border-emerald-200 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-900/70 dark:text-emerald-300 dark:hover:bg-emerald-950/30'"
-                    :disabled="isSaving"
-                    @click="toggleChannelEnabled(item)"
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200'
+                      : 'border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'"
                   >
-                    {{ item.enabled !== false ? '禁用' : '启用' }}
-                  </button>
-                  <button
-                    type="button"
-                    class="rounded-full border border-gray-200 px-3 py-1.5 text-xs font-medium text-gray-600 transition hover:border-gray-300 dark:border-gray-800 dark:text-gray-300"
-                    :disabled="isSaving"
-                    @click="beginEditChannel(item.id)"
-                  >
-                    编辑
-                  </button>
-                  <button
-                    type="button"
-                    class="rounded-full border border-transparent px-3 py-1.5 text-xs font-medium text-red-500 transition hover:border-red-100 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:border-red-950 dark:hover:bg-red-950/30"
-                    :disabled="isSaving"
-                    @click="removeChannel(item.id)"
-                  >
-                    删除
-                  </button>
-                </div>
-              </div>
-
-            </article>
-          </div>
-        </section>
-      </div>
+                    {{ item.enabled !== false ? '已启用' : '已禁用' }}
+                  </span>
+                </td>
+                <td class="px-4 py-4 font-mono text-xs text-gray-500 dark:text-gray-400">
+                  {{ item.baseUrl }}
+                </td>
+                <td class="px-4 py-4 font-mono text-xs text-gray-400 dark:text-gray-600">
+                  {{ item.id }}
+                </td>
+                <td class="px-4 py-4 text-right">
+                  <div class="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      class="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:border-blue-500 hover:text-blue-600 dark:border-gray-700 dark:text-gray-200"
+                      :disabled="isSaving || defaultChannelId === item.id"
+                      @click="setDefaultChannel(item.id)"
+                    >
+                      默认
+                    </button>
+                    <button
+                      type="button"
+                      class="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium transition disabled:opacity-30 dark:border-gray-700"
+                      :class="item.enabled !== false
+                        ? 'text-amber-600 hover:border-amber-500 hover:text-amber-600'
+                        : 'text-emerald-600 hover:border-emerald-500 hover:text-emerald-600'"
+                      :disabled="isSaving"
+                      @click="toggleChannelEnabled(item)"
+                    >
+                      {{ item.enabled !== false ? '禁用' : '启用' }}
+                    </button>
+                    <button
+                      type="button"
+                      class="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:border-gray-500 dark:border-gray-700 dark:text-gray-200"
+                      :disabled="isSaving"
+                      @click="beginEditChannel(item.id)"
+                    >
+                      编辑
+                    </button>
+                    <button
+                      type="button"
+                      class="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-600 transition hover:border-red-500 dark:border-red-900/60 dark:text-red-400"
+                      :disabled="isSaving"
+                      @click="removeChannel(item.id)"
+                    >
+                      删除
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
     </main>
 
+    <!-- Channel Editor Modal -->
     <Teleport to="body">
       <div
         v-if="channelDraft"
-        class="fixed inset-0 z-50 flex items-center justify-center bg-gray-950/50 px-4 py-6 backdrop-blur-sm"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-gray-950/40 px-4 py-6 backdrop-blur-sm"
       >
         <section
-          class="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xl dark:border-gray-800 dark:bg-gray-950"
+          class="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl dark:border-gray-800 dark:bg-gray-900"
           role="dialog"
           aria-modal="true"
         >
-          <header class="flex items-start justify-between gap-4 border-b border-gray-200 px-5 py-4 dark:border-gray-800">
+          <!-- Modal Header -->
+          <header class="flex items-center justify-between border-b border-gray-200 px-6 py-4 dark:border-gray-800">
             <div>
-              <h2 class="text-base font-semibold text-gray-950 dark:text-gray-100">
+              <h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100">
                 {{ isCreateEditor ? '新增渠道商' : '编辑渠道商' }}
               </h2>
-              <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">
-                {{ isCreateEditor ? '拉取远端模型并勾选需要开放的模型，保存渠道时会自动加入模型广场。' : '维护渠道连接信息，也可以重新拉取供应商模型并追加到模型广场。' }}
+              <p class="mt-0.5 text-sm text-gray-500 dark:text-gray-400">
+                {{ isCreateEditor ? '自动化同步远端模型至模型广场' : '更新渠道连接信息与模型映射' }}
               </p>
             </div>
             <button
               type="button"
-              class="rounded-full px-3 py-1.5 text-xs font-medium text-gray-500 transition hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-900 dark:hover:text-gray-100"
-              :disabled="isSaving"
+              class="rounded-md p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-800 dark:hover:text-gray-300"
               @click="closeChannelEditor"
             >
-              取消
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.5" class="h-5 w-5">
+                <path d="M5 5l10 10M15 5 5 15" stroke-linecap="round" />
+              </svg>
             </button>
           </header>
 
-          <div class="overflow-y-auto px-5 py-5">
-            <div class="grid gap-3 md:grid-cols-2">
-              <label class="block">
-                <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">渠道商 ID</div>
-                <input
-                  v-model="channelDraft.id"
-                  type="text"
-                  class="w-full rounded-xl bg-gray-50 px-4 py-2.5 text-sm text-gray-950 outline-none placeholder:text-gray-400 focus:ring-2 focus:ring-blue-500 disabled:text-gray-500 disabled:opacity-100 dark:bg-gray-900 dark:text-gray-100 dark:placeholder:text-gray-500 dark:disabled:text-gray-500"
-                  :disabled="!isCreateEditor"
-                  placeholder="例如：openai-main"
-                />
-                <div v-if="!isCreateEditor" class="mt-1 text-[11px] text-gray-400 dark:text-gray-500">
-                  ID 用于模型路由，已保存后不可修改
-                </div>
+          <!-- Modal Body -->
+          <div class="overflow-y-auto px-6 py-5">
+            <div class="grid gap-4">
+              <div class="grid gap-4 sm:grid-cols-2">
+                <label class="block">
+                  <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">渠道商 ID</span>
+                  <input
+                    v-model="channelDraft.id"
+                    type="text"
+                    class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 disabled:bg-gray-100 disabled:text-gray-500 dark:border-gray-700 dark:bg-gray-950 dark:text-gray-100"
+                    :disabled="!isCreateEditor"
+                    placeholder="例如：openai-main"
+                  />
+                </label>
+
+                <label class="block">
+                  <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">渠道商名称</span>
+                  <input
+                    v-model="channelDraft.name"
+                    type="text"
+                    class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 dark:border-gray-700 dark:bg-gray-950 dark:text-gray-100"
+                    placeholder="例如：官方 OpenAI"
+                  />
+                </label>
+              </div>
+
+              <label class="flex items-center gap-3 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5 text-sm text-gray-700 dark:border-gray-800 dark:bg-gray-950/60 dark:text-gray-200">
+                <input v-model="channelDraft.enabled" type="checkbox" class="h-4 w-4 accent-blue-600" />
+                启用此渠道
               </label>
 
               <label class="block">
-                <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">渠道商名称</div>
-                <input
-                  v-model="channelDraft.name"
-                  type="text"
-                  class="w-full rounded-xl bg-gray-50 px-4 py-2.5 text-sm text-gray-950 outline-none placeholder:text-gray-400 focus:ring-2 focus:ring-blue-500 dark:bg-gray-900 dark:text-gray-100 dark:placeholder:text-gray-500"
-                  placeholder="例如：官方 OpenAI / 千域 / 内网网关"
-                />
-              </label>
-
-              <label class="flex items-end md:col-span-2">
-                <span class="flex w-full items-center gap-2 rounded-xl bg-gray-50 px-4 py-3 text-sm text-gray-700 dark:bg-gray-900 dark:text-gray-200">
-                  <input v-model="channelDraft.enabled" type="checkbox" class="h-4 w-4" />
-                  启用此渠道
-                </span>
-              </label>
-
-              <label class="block md:col-span-2">
-                <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">Base URL</div>
+                <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">Base URL</span>
                 <input
                   v-model="channelDraft.baseUrl"
                   type="text"
-                  class="w-full rounded-xl bg-gray-50 px-4 py-2.5 text-sm text-gray-950 outline-none placeholder:text-gray-400 focus:ring-2 focus:ring-blue-500 dark:bg-gray-900 dark:text-gray-100 dark:placeholder:text-gray-500"
+                  class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 dark:border-gray-700 dark:bg-gray-950 dark:text-gray-100"
                   placeholder="https://api.example.com/v1"
                 />
               </label>
 
-              <label class="block md:col-span-2">
-                <div class="mb-2 text-xs font-medium text-gray-900 dark:text-gray-100">API Key</div>
+              <label class="block">
+                <span class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">API Key</span>
                 <input
                   v-model="channelDraft.apiKey"
                   type="password"
-                  class="w-full rounded-xl bg-gray-50 px-4 py-2.5 text-sm text-gray-950 outline-none placeholder:text-gray-400 focus:ring-2 focus:ring-blue-500 dark:bg-gray-900 dark:text-gray-100 dark:placeholder:text-gray-500"
+                  class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 dark:border-gray-700 dark:bg-gray-950 dark:text-gray-100"
                   placeholder="sk-..."
                 />
               </label>
-            </div>
 
-            <div class="mt-5 rounded-2xl border border-gray-200 bg-gray-50 p-4 dark:border-gray-800 dark:bg-gray-900/60">
-              <div class="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-                <div>
-                  <div class="text-sm font-semibold text-gray-950 dark:text-gray-100">可添加模型</div>
-                  <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">
-                    从当前渠道拉取远端模型，已存在的模型会标记为已添加，新勾选的模型会在保存时追加到模型广场。
-                  </p>
+              <!-- Remote Models Section -->
+              <div class="mt-2 space-y-3 rounded-lg border border-blue-100 bg-blue-50/40 p-4 dark:border-blue-900/40 dark:bg-blue-950/20">
+                <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div>
+                    <h3 class="text-sm font-semibold text-gray-900 dark:text-gray-100">可添加模型</h3>
+                    <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">从当前渠道即时拉取远端模型库</p>
+                  </div>
+                  <div class="flex gap-2">
+                    <button
+                      type="button"
+                      class="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-30 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
+                      :disabled="isFetchingRemoteModels"
+                      @click="fetchRemoteModelsForDraft"
+                    >
+                      {{ isFetchingRemoteModels ? '拉取中...' : '拉取模型' }}
+                    </button>
+                    <button
+                      v-if="remoteModels.length"
+                      type="button"
+                      class="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-30 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
+                      :disabled="!selectableRemoteModels.length"
+                      @click="toggleSelectAllRemoteModels"
+                    >
+                      {{ areAllRemoteModelsSelected ? '清空选择' : '全选可用' }}
+                    </button>
+                  </div>
                 </div>
 
-                <div class="flex shrink-0 flex-wrap gap-2">
-                  <button
-                    type="button"
-                    class="rounded-full border border-gray-300 bg-white px-4 py-2 text-xs font-medium text-gray-700 transition hover:border-gray-400 disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-700 dark:bg-gray-950 dark:text-gray-200"
-                    :disabled="isFetchingRemoteModels"
-                    @click="fetchRemoteModelsForDraft"
-                  >
-                    {{ isFetchingRemoteModels ? '拉取中...' : '拉取模型' }}
-                  </button>
-                  <button
-                    type="button"
-                    class="rounded-full border border-gray-300 bg-white px-4 py-2 text-xs font-medium text-gray-700 transition hover:border-gray-400 disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-700 dark:bg-gray-950 dark:text-gray-200"
-                    :disabled="!selectableRemoteModels.length"
-                    @click="toggleSelectAllRemoteModels"
-                  >
-                    {{ areAllRemoteModelsSelected ? '清空选择' : '全选可添加' }}
-                  </button>
-                </div>
-              </div>
-
-              <div
-                v-if="remoteFetchError"
-                class="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
-              >
-                {{ remoteFetchError }}
-              </div>
-
-              <div
-                v-else-if="remoteModels.length"
-                class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-950"
-              >
-                <div class="flex items-center justify-between border-b border-gray-100 px-3 py-2 text-xs font-medium text-gray-500 dark:border-gray-800 dark:text-gray-400">
-                  <span>远端模型列表（{{ remoteModels.length }}）</span>
-                  <span v-if="selectedRemoteModels.length">已选择 {{ selectedRemoteModels.length }} 个</span>
+                <div v-if="remoteFetchError" class="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+                  {{ remoteFetchError }}
                 </div>
 
-                <div class="max-h-80 divide-y divide-gray-100 overflow-y-auto dark:divide-gray-800">
-                  <label
-                    v-for="model in remoteModels"
-                    :key="model.id"
-                    class="flex cursor-pointer items-center gap-3 px-3 py-2.5 transition hover:bg-gray-50 dark:hover:bg-gray-900/50"
-                    :class="model.isAdded ? 'cursor-not-allowed opacity-60' : ''"
-                  >
-                    <input
-                      :checked="selectedRemoteModelIds.includes(model.id)"
-                      :disabled="model.isAdded"
-                      type="checkbox"
-                      class="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                      @change="toggleRemoteSelection(model.id)"
-                    />
-                    <div class="min-w-0 flex-1">
-                      <div class="flex items-center gap-2">
-                        <span class="truncate text-sm font-medium text-gray-900 dark:text-gray-100">{{ model.name }}</span>
-                        <span v-if="model.isAdded" class="text-xs text-emerald-600 dark:text-emerald-400">已添加</span>
+                <div v-else-if="remoteModels.length" class="overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-950">
+                  <div class="max-h-60 divide-y divide-gray-100 overflow-y-auto dark:divide-gray-800">
+                    <label
+                      v-for="model in remoteModels"
+                      :key="model.id"
+                      class="flex cursor-pointer items-center gap-3 px-3 py-2 transition hover:bg-gray-50 dark:hover:bg-gray-900/50"
+                      :class="model.isAdded ? 'opacity-50 grayscale cursor-not-allowed' : ''"
+                    >
+                      <input
+                        :checked="selectedRemoteModelIds.includes(model.id)"
+                        :disabled="model.isAdded"
+                        type="checkbox"
+                        class="h-4 w-4 accent-blue-600"
+                        @change="toggleRemoteSelection(model.id)"
+                      />
+                      <div class="min-w-0 flex-1">
+                        <div class="flex items-center gap-2">
+                          <span class="truncate text-sm font-medium text-gray-900 dark:text-gray-100">{{ model.name }}</span>
+                          <span v-if="model.isAdded" class="text-[10px] font-bold text-emerald-600 uppercase">已存在</span>
+                        </div>
+                        <div class="truncate font-mono text-[10px] text-gray-400">{{ model.routeId }}</div>
                       </div>
-                      <div class="truncate font-mono text-xs text-gray-400 dark:text-gray-500">{{ model.routeId }}</div>
-                    </div>
-                    <span class="shrink-0 text-xs text-gray-400 dark:text-gray-500">{{ model.provider }}</span>
-                  </label>
+                      <span class="shrink-0 text-[10px] font-bold text-gray-400 uppercase">{{ model.provider }}</span>
+                    </label>
+                  </div>
                 </div>
-              </div>
-
-              <div
-                v-else
-                class="mt-3 rounded-xl border border-dashed border-gray-300 px-4 py-8 text-center text-xs text-gray-500 dark:border-gray-700 dark:text-gray-400"
-              >
-                填写渠道连接信息后点击“拉取模型”
               </div>
             </div>
           </div>
 
-          <footer class="flex justify-end gap-2 border-t border-gray-200 px-5 py-4 dark:border-gray-800">
+          <!-- Modal Footer -->
+          <footer class="flex items-center justify-end gap-3 border-t border-gray-200 px-6 py-4 dark:border-gray-800">
             <button
               type="button"
-              class="rounded-full border border-gray-300 px-4 py-2 text-xs font-medium text-gray-700 transition hover:border-gray-400 disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-700 dark:text-gray-200"
-              :disabled="isSaving"
+              class="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 transition hover:bg-gray-50 dark:border-gray-700 dark:text-gray-200"
               @click="closeChannelEditor"
             >
               取消
             </button>
             <button
               type="button"
-              class="rounded-full bg-gray-950 px-4 py-2 text-xs font-medium text-white transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-white dark:text-gray-950"
+              class="rounded-lg bg-slate-900 px-6 py-2 text-sm font-medium text-white transition hover:bg-slate-800 disabled:opacity-50 dark:bg-white dark:text-slate-900 dark:hover:bg-gray-100"
               :disabled="isSaving"
               @click="saveEditorChannel"
             >
-              {{ isSaving ? '保存中...' : selectedRemoteModels.length && channelDraft.enabled !== false ? `保存并添加 ${selectedRemoteModels.length} 个模型` : isCreateEditor ? '确认新增' : '保存修改' }}
+              {{ isSaving ? '保存中...' : (selectedRemoteModels.length && channelDraft.enabled !== false ? `同步并添加 ${selectedRemoteModels.length} 个模型` : '确认保存') }}
             </button>
           </footer>
         </section>
@@ -791,3 +792,13 @@ onMounted(() => {
     </Teleport>
   </div>
 </template>
+
+<style scoped>
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+</style>

@@ -13,6 +13,7 @@
   "dependencies": {
     "@antv/g6": "^5.1.1",
     "@vueuse/core": "^11.3.0",
+    "axios": "^1.17.0",
     "dayjs": "^1.11.13",
     "dompurify": "^3.2.4",
     "echarts": "^5.5.1",

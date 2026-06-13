@@ -61,12 +61,12 @@ async function navigate(path: string, disabled?: boolean) {
           v-for="item in items"
           :key="item.to"
           type="button"
-          class="min-w-fit p-1.5 transition select-none"
+          class="min-w-fit rounded-lg px-3 py-1.5 transition select-none"
           :class="isActive(item.to)
-            ? 'text-gray-900 dark:text-white'
+            ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-950 shadow-sm'
             : item.disabled
               ? 'cursor-not-allowed text-gray-300 dark:text-gray-600'
-              : 'text-gray-300 hover:text-gray-700 dark:text-gray-600 dark:hover:text-white'"
+              : 'text-gray-500 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100'"
           @click="navigate(item.to, item.disabled)"
         >
           {{ t(item.labelKey) }}
@@ -75,3 +75,13 @@ async function navigate(path: string, disabled?: boolean) {
     </div>
   </nav>
 </template>
+
+<style scoped>
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+</style>

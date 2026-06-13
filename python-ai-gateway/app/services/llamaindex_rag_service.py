@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -129,6 +131,16 @@ class LlamaIndexRagService:
     """Python-side LlamaIndex runtime for chunking, indexing, and retrieval."""
 
     _client_cache: dict[str, QdrantClient] = {}
+    _heading_pattern = re.compile(
+        r"^\s*((第[一二三四五六七八九十0-9]+[章节部分])|([0-9]+(\.[0-9]+){0,4}\s+[^。\n]{2,80})|([一二三四五六七八九十]+[、.．]\s*[^。\n]{2,80}))"
+    )
+    _markdown_heading_pattern = re.compile(r"^\s*(#{1,6})\s+(.{1,120})\s*$")
+    _table_start_marker = "[TABLE_START]"
+    _table_end_marker = "[TABLE_END]"
+    _toc_title_pattern = re.compile(r"^\s*(目录|目\s*录|contents?)\s*$", re.IGNORECASE)
+    _toc_page_ref_pattern = re.compile(r"(.{2,80})(?:\.{2,}|…{2,}|\s{2,})\d{1,4}\s*$")
+    _toc_numbered_page_ref_pattern = re.compile(r"^\s*[0-9]+(?:\.[0-9]+){0,5}\s+.{2,80}\s+\d{1,4}\s*$")
+    _page_heading_pattern = re.compile(r"^Page\s+([0-9]{1,6})$", re.IGNORECASE)
 
     def __init__(self, runtime_resolver: RagRuntimeResolver | None = None) -> None:
         self.runtime_resolver = runtime_resolver or RagRuntimeResolver()
@@ -164,6 +176,8 @@ class LlamaIndexRagService:
             "file_id": request.file_id,
             "filename": request.filename or "unknown",
             "content_type": request.content_type or "application/octet-stream",
+            "file_content_type": request.content_type or "application/octet-stream",
+            "mime_type": request.content_type or "application/octet-stream",
         }
         base_metadata.update(self._safe_metadata(request.metadata))
         nodes = self._build_nodes(text, splitter, base_metadata)
@@ -327,8 +341,8 @@ class LlamaIndexRagService:
         splitter: SentenceSplitter,
         base_metadata: dict[str, Any],
     ) -> list[TextNode]:
-        document = Document(text=text, metadata=base_metadata)
-        parsed_nodes = splitter.get_nodes_from_documents([document])
+        documents = self._structured_documents(text, base_metadata)
+        parsed_nodes = splitter.get_nodes_from_documents(documents)
         built_nodes: list[TextNode] = []
         for chunk_no, parsed_node in enumerate(parsed_nodes):
             content = parsed_node.get_content().strip()
@@ -337,11 +351,231 @@ class LlamaIndexRagService:
             embedding_ref = str(uuid4())
             chunk_id = "chunk_" + uuid4().hex
             metadata = dict(base_metadata)
+            metadata.update(self._safe_metadata(dict(parsed_node.metadata or {})))
             metadata["chunk_no"] = chunk_no
             metadata["chunk_id"] = chunk_id
             metadata["embedding_ref"] = embedding_ref
             built_nodes.append(TextNode(id_=embedding_ref, text=content, metadata=metadata))
+        nodes_by_parent: dict[str, list[TextNode]] = {}
+        for node in built_nodes:
+            parent_id = self._string_value(node.metadata.get("parent_id")) or (
+                f"{self._string_value(base_metadata.get('knowledge_id'))}:{self._string_value(base_metadata.get('file_id'))}"
+            )
+            nodes_by_parent.setdefault(parent_id, []).append(node)
+        for index, node in enumerate(built_nodes):
+            parent_id = self._string_value(node.metadata.get("parent_id")) or (
+                f"{self._string_value(base_metadata.get('knowledge_id'))}:{self._string_value(base_metadata.get('file_id'))}"
+            )
+            sibling_nodes = nodes_by_parent.get(parent_id, [node])
+            sibling_index = sibling_nodes.index(node)
+            previous_node = sibling_nodes[sibling_index - 1] if sibling_index > 0 else None
+            next_node = sibling_nodes[sibling_index + 1] if sibling_index + 1 < len(sibling_nodes) else None
+            current_section_title = (
+                self._string_value(node.metadata.get("section_title"))
+                or self._string_value(base_metadata.get("filename"))
+                or "Document"
+            )
+            heading = self._extract_section_heading(node.get_content())
+            if heading and not self._string_value(node.metadata.get("section_title")):
+                current_section_title = heading
+            node.metadata["parent_id"] = parent_id
+            node.metadata["section_title"] = current_section_title
+            node.metadata["chunk_total"] = len(built_nodes)
+            node.metadata["parent_chunk_total"] = len(sibling_nodes)
+            node.metadata["parent_child_index"] = sibling_index
+            node.metadata["previous_embedding_ref"] = "" if previous_node is None else self._string_value(previous_node.metadata.get("embedding_ref"))
+            node.metadata["next_embedding_ref"] = "" if next_node is None else self._string_value(next_node.metadata.get("embedding_ref"))
+            node.metadata["section_context"] = self._section_context(sibling_nodes)
+            node.metadata["context_window"] = "\n\n".join(
+                text
+                for text in [
+                    "" if previous_node is None else previous_node.get_content().strip(),
+                    node.get_content().strip(),
+                    "" if next_node is None else next_node.get_content().strip(),
+                ]
+                if text
+            )
         return built_nodes
+
+    def _section_context(self, sibling_nodes: list[TextNode]) -> str:
+        joined = "\n\n".join(node.get_content().strip() for node in sibling_nodes if node.get_content().strip())
+        return joined[:2400].strip()
+
+    def _structured_documents(self, text: str, base_metadata: dict[str, Any]) -> list[Document]:
+        lines = text.splitlines()
+        blocks: list[dict[str, Any]] = []
+        buffer: list[str] = []
+        heading_path: list[str] = []
+        in_table = False
+        table_lines: list[str] = []
+
+        def flush_buffer() -> None:
+            nonlocal buffer
+            raw = "\n".join(buffer).strip()
+            buffer = []
+            if raw:
+                blocks.append(self._structured_block(raw, heading_path, base_metadata, len(blocks), table=False))
+
+        def flush_table() -> None:
+            nonlocal table_lines
+            raw = "\n".join(table_lines).strip()
+            table_lines = []
+            if raw:
+                blocks.append(self._structured_block(raw, heading_path, base_metadata, len(blocks), table=True))
+
+        for line in lines:
+            stripped = line.strip()
+            if stripped == self._table_start_marker:
+                flush_buffer()
+                in_table = True
+                table_lines = [stripped]
+                continue
+            if in_table:
+                table_lines.append(line)
+                if stripped == self._table_end_marker:
+                    in_table = False
+                    flush_table()
+                continue
+
+            heading = self._parse_heading_line(line)
+            if heading_path and self._toc_title_pattern.match(heading_path[-1]):
+                if (
+                    heading is None
+                    or self._toc_page_ref_pattern.match(stripped)
+                    or self._toc_numbered_page_ref_pattern.match(stripped)
+                ):
+                    buffer.append(line)
+                    continue
+            if heading is not None:
+                flush_buffer()
+                level, title = heading
+                heading_path = heading_path[: max(0, level - 1)]
+                heading_path.append(title)
+                continue
+            buffer.append(line)
+
+        if in_table:
+            flush_table()
+        flush_buffer()
+        if not blocks:
+            return [Document(text=text, metadata=self._block_metadata(base_metadata, "body", [], 0))]
+        return [Document(text=block["text"], metadata=block["metadata"]) for block in blocks]
+
+    def _structured_block(
+        self,
+        raw: str,
+        heading_path: list[str],
+        base_metadata: dict[str, Any],
+        block_no: int,
+        *,
+        table: bool,
+    ) -> dict[str, Any]:
+        clean_raw = self._strip_table_markers(raw) if table else raw
+        content_type = "table" if table else self._classify_text_block(clean_raw, heading_path)
+        metadata = self._block_metadata(base_metadata, content_type, heading_path, block_no)
+        text = self._with_heading_context(clean_raw, heading_path, content_type)
+        return {"text": text, "metadata": metadata}
+
+    def _block_metadata(
+        self,
+        base_metadata: dict[str, Any],
+        content_type: str,
+        heading_path: list[str],
+        block_no: int,
+    ) -> dict[str, Any]:
+        metadata = dict(base_metadata)
+        section_title = heading_path[-1] if heading_path else (self._string_value(base_metadata.get("filename")) or "Document")
+        section_hash = hashlib.sha1(" / ".join(heading_path or [section_title]).encode("utf-8")).hexdigest()[:12]
+        metadata.update(
+            {
+                "content_type": content_type,
+                "section_title": section_title,
+                "heading_path": " > ".join(heading_path),
+                "heading_depth": len(heading_path),
+                "section_id": "section_" + section_hash,
+                "parent_id": (
+                    f"{self._string_value(base_metadata.get('knowledge_id'))}:"
+                    f"{self._string_value(base_metadata.get('file_id'))}:"
+                    f"section_{section_hash}"
+                ),
+                "block_no": block_no,
+            }
+        )
+        page_match = self._page_heading_pattern.match(section_title)
+        if page_match:
+            metadata["page_number"] = int(page_match.group(1))
+        return metadata
+
+    def _with_heading_context(self, raw: str, heading_path: list[str], content_type: str) -> str:
+        body = raw.strip()
+        if not heading_path:
+            return body
+        prefix = " > ".join(heading_path)
+        if content_type == "toc":
+            return f"目录路径: {prefix}\n\n{body}"
+        if content_type == "table":
+            return f"标题路径: {prefix}\n\n{body}"
+        return f"标题路径: {prefix}\n\n{body}"
+
+    def _classify_text_block(self, raw: str, heading_path: list[str]) -> str:
+        lines = [line.strip() for line in raw.splitlines() if line.strip()]
+        if not lines:
+            return "body"
+        if heading_path and self._toc_title_pattern.match(heading_path[-1]):
+            return "toc"
+        toc_like_lines = sum(
+            1
+            for line in lines
+            if self._toc_page_ref_pattern.match(line) or self._toc_numbered_page_ref_pattern.match(line)
+        )
+        if len(lines) >= 4 and toc_like_lines >= max(3, int(len(lines) * 0.5)):
+            return "toc"
+        list_like_lines = sum(1 for line in lines if self._looks_like_list_line(line))
+        if len(lines) >= 3 and list_like_lines >= max(2, int(len(lines) * 0.7)):
+            return "list"
+        return "body"
+
+    def _parse_heading_line(self, line: str) -> tuple[int, str] | None:
+        text = line.strip()
+        if not text or len(text) > 140:
+            return None
+        markdown_match = self._markdown_heading_pattern.match(text)
+        if markdown_match:
+            return len(markdown_match.group(1)), markdown_match.group(2).strip()
+        match = self._heading_pattern.match(text)
+        if not match:
+            return None
+        title = text
+        level = 1
+        number_match = re.match(r"^([0-9]+(?:\.[0-9]+){0,5})\s+", title)
+        if number_match:
+            level = min(6, number_match.group(1).count(".") + 1)
+        elif re.match(r"^[一二三四五六七八九十]+[、.．]", title):
+            level = 2
+        return level, title
+
+    def _looks_like_list_line(self, line: str) -> bool:
+        return bool(
+            re.match(r"^([-*+]|[0-9]+[.)、]|[一二三四五六七八九十]+[、.．])\s*\S+", line)
+            or (len(line) <= 36 and not re.search(r"[。；;.!?！？]", line))
+        )
+
+    def _strip_table_markers(self, raw: str) -> str:
+        return "\n".join(
+            line
+            for line in raw.splitlines()
+            if line.strip() not in {self._table_start_marker, self._table_end_marker}
+        ).strip()
+
+    def _extract_section_heading(self, content: str) -> str:
+        for line in content.splitlines()[:6]:
+            text = line.strip()
+            if not text or len(text) > 96:
+                continue
+            match = self._heading_pattern.match(text)
+            if match:
+                return text
+        return ""
 
     def _chunk_payload(self, node: TextNode) -> dict[str, Any]:
         metadata = dict(node.metadata or {})

@@ -1,5 +1,7 @@
 import type { FileProcessStatus, FileRecord, UpdateFileContentRequest } from '@/types'
-import { apiClient } from './client'
+import { apiClient, fetchFileProcessStatusStream } from './client'
+
+const FILE_UPLOAD_TIMEOUT_MS = 5 * 60 * 1000
 
 export const fileApi = {
   upload(file: File, metadata?: Record<string, unknown>): Promise<FileRecord> {
@@ -10,7 +12,7 @@ export const fileApi = {
       formData.append('metadata', JSON.stringify(metadata))
     }
 
-    return apiClient.upload('/files/?process=true', formData)
+    return apiClient.upload('/files/?process=true', formData, FILE_UPLOAD_TIMEOUT_MS)
   },
 
   list(): Promise<FileRecord[]> {
@@ -34,14 +36,7 @@ export const fileApi = {
   },
 
   getProcessStatusStream(fileId: string): Promise<Response> {
-    const token = localStorage.getItem('token')
-
-    return fetch(`/api/v1/files/${fileId}/process/status?stream=true`, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-      credentials: 'include',
-    })
+    return fetchFileProcessStatusStream(fileId)
   },
 }
 

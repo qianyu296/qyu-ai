@@ -18,8 +18,11 @@ import type {
   RetrievalRerankingConfigResponse,
   UpdateRetrievalConfigRequest,
   UpdateRetrievalEmbeddingConfigRequest,
+  UpdateRetrievalRerankingConfigRequest,
 } from '@/types'
 import { apiClient } from './client'
+
+const KNOWLEDGE_INDEX_TIMEOUT_MS = 10 * 60 * 1000
 
 function normalizeRetrievalConfigResponse(payload: Record<string, any>): RetrievalConfigResponse {
   const chunk = payload?.chunk ?? {}
@@ -28,9 +31,12 @@ function normalizeRetrievalConfigResponse(payload: Record<string, any>): Retriev
   return {
     provider: payload?.provider ?? 'qdrant',
     topK: typeof payload?.top_k === 'number' ? payload.top_k : Number(payload?.top_k ?? 4),
+    candidatePoolSize: typeof payload?.candidate_pool_size === 'number'
+      ? payload.candidate_pool_size
+      : Number(payload?.candidate_pool_size ?? 30),
     scoreThreshold: typeof payload?.score_threshold === 'number'
       ? payload.score_threshold
-      : Number(payload?.score_threshold ?? 0.35),
+      : Number(payload?.score_threshold ?? 0),
     chunk: {
       chunkSize: typeof chunk?.chunk_size === 'number' ? chunk.chunk_size : Number(chunk?.chunk_size ?? 800),
       chunkOverlap: typeof chunk?.chunk_overlap === 'number' ? chunk.chunk_overlap : Number(chunk?.chunk_overlap ?? 120),
@@ -80,7 +86,10 @@ function normalizeQuerySettingsResponse(payload: Record<string, any>): Retrieval
 
 function normalizeRerankingConfigResponse(payload: Record<string, any>): RetrievalRerankingConfigResponse {
   return {
+    provider: payload?.provider ?? 'deterministic',
     rerankingModel: payload?.reranking_model ?? null,
+    baseUrl: payload?.base_url ?? null,
+    apiKey: payload?.api_key ?? null,
   }
 }
 
@@ -120,10 +129,28 @@ function normalizeChunkItem(payload: Record<string, any>): KnowledgeChunkItem {
   }
 }
 
+function normalizeRetrievalDebugQueryResponse(payload: Record<string, any>): RetrievalDebugQueryResponse {
+  const requestedK = payload?.requestedK ?? payload?.requested_k
+  const items = Array.isArray(payload?.items) ? payload.items : []
+
+  return {
+    knowledgeId: payload?.knowledgeId ?? payload?.knowledge_id ?? '',
+    query: payload?.query ?? '',
+    requestedK: requestedK == null ? null : Number(requestedK),
+    resultCount: Number(payload?.resultCount ?? payload?.result_count ?? items.length),
+    items: items.map((item: Record<string, any>) => ({
+      content: item?.content ?? '',
+      score: item?.score == null ? null : Number(item.score),
+      metadata: item?.metadata && typeof item.metadata === 'object' ? item.metadata : {},
+    })),
+  }
+}
+
 function toRetrievalConfigRequest(body: UpdateRetrievalConfigRequest) {
   return {
     provider: body.provider,
     top_k: body.topK,
+    candidate_pool_size: body.candidatePoolSize,
     score_threshold: body.scoreThreshold,
     chunk: {
       chunk_size: body.chunk.chunkSize,
@@ -163,6 +190,15 @@ function toEmbeddingConnectionTestRequest(body: RetrievalEmbeddingConnectionTest
     },
     enabled: body.enabled,
     sample_text: body.sampleText,
+  }
+}
+
+function toRerankingConfigRequest(body: UpdateRetrievalRerankingConfigRequest) {
+  return {
+    provider: body.provider,
+    reranking_model: body.rerankingModel,
+    base_url: body.baseUrl,
+    api_key: body.apiKey,
   }
 }
 
@@ -248,11 +284,11 @@ export const knowledgeApi = {
   },
 
   addFile(id: string, body: AddFileToKnowledgeRequest): Promise<KnowledgeFile> {
-    return apiClient.post(`/knowledge/${id}/file/add`, body)
+    return apiClient.post(`/knowledge/${id}/file/add`, body, KNOWLEDGE_INDEX_TIMEOUT_MS)
   },
 
   updateFile(id: string, body: AddFileToKnowledgeRequest): Promise<KnowledgeFile> {
-    return apiClient.post(`/knowledge/${id}/file/update`, body)
+    return apiClient.post(`/knowledge/${id}/file/update`, body, KNOWLEDGE_INDEX_TIMEOUT_MS)
   },
 
   removeFile(id: string, body: AddFileToKnowledgeRequest): Promise<void> {
@@ -260,11 +296,11 @@ export const knowledgeApi = {
   },
 
   reset(id: string): Promise<void> {
-    return apiClient.post(`/knowledge/${id}/reset`)
+    return apiClient.post(`/knowledge/${id}/reset`, undefined, KNOWLEDGE_INDEX_TIMEOUT_MS)
   },
 
   reindex(id: string): Promise<void> {
-    return apiClient.post(`/knowledge/${id}/reindex`)
+    return apiClient.post(`/knowledge/${id}/reindex`, undefined, KNOWLEDGE_INDEX_TIMEOUT_MS)
   },
 
   delete(id: string): Promise<void> {
@@ -311,11 +347,22 @@ export const knowledgeApi = {
     return normalizeRerankingConfigResponse(response)
   },
 
-  debugQuery(body: RetrievalDebugQueryRequest): Promise<RetrievalDebugQueryResponse> {
-    return apiClient.post('/retrieval/query/debug', {
+  async updateRerankingConfig(
+    body: UpdateRetrievalRerankingConfigRequest
+  ): Promise<RetrievalRerankingConfigResponse> {
+    const response = await apiClient.post<Record<string, any>>(
+      '/retrieval/reranking/update',
+      toRerankingConfigRequest(body)
+    )
+    return normalizeRerankingConfigResponse(response)
+  },
+
+  async debugQuery(body: RetrievalDebugQueryRequest): Promise<RetrievalDebugQueryResponse> {
+    const response = await apiClient.post<Record<string, any>>('/retrieval/query/debug', {
       knowledge_id: body.knowledgeId,
       query: body.query,
       k: body.k,
     })
+    return normalizeRetrievalDebugQueryResponse(response)
   },
 }

@@ -1,0 +1,65 @@
+{
+  "description": "Small deterministic RAG retrieval baseline. Expand with real knowledge-base cases before tuning production thresholds.",
+  "cases": [
+    {
+      "id": "redis-cache-purge",
+      "query": "Redis 缓存如何清理？",
+      "expected_refs": ["redis-cache"],
+      "knowledge": {
+        "collectionIds": ["kb_eval"],
+        "topK": 3,
+        "scoreThreshold": 0.0,
+        "candidates": [
+          {
+            "source_id": "redis-cache",
+            "knowledge_id": "kb_eval",
+            "file_id": "file_redis",
+            "filename": "redis.md",
+            "score": 0.82,
+            "embedding_ref": "redis-cache",
+            "content": "Redis 缓存清理通过 internal context cache purge 完成，可以按 chatId 清理 summary 和 memory_meta。"
+          },
+          {
+            "source_id": "gateway-general",
+            "knowledge_id": "kb_eval",
+            "file_id": "file_gateway",
+            "filename": "gateway.md",
+            "score": 0.91,
+            "embedding_ref": "gateway-general",
+            "content": "普通聊天请求通过 Python AI Gateway 转发给上游模型。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "rag-stage-four",
+      "query": "阶段4 RAG 运行时由谁负责？",
+      "expected_refs": ["rag-runtime"],
+      "knowledge": {
+        "collectionIds": ["kb_eval"],
+        "topK": 3,
+        "scoreThreshold": 0.0,
+        "candidates": [
+          {
+            "source_id": "rag-runtime",
+            "knowledge_id": "kb_eval",
+            "file_id": "file_rag",
+            "filename": "rag.md",
+            "score": 0.79,
+            "embedding_ref": "rag-runtime",
+            "content": "阶段4 中 Python AI Gateway 负责运行时 token 预算、RAG retriever、postprocess、citation 和最终 messages 组装。"
+          },
+          {
+            "source_id": "membership",
+            "knowledge_id": "kb_eval",
+            "file_id": "file_member",
+            "filename": "membership.md",
+            "score": 0.88,
+            "embedding_ref": "membership",
+            "content": "会员服务负责模型权限、知识库权限和用量控制。"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+spring:
+  config:
+    import: optional:file:./application-local.yml
+  application:
+    name: my-gpt-backend
+  servlet:
+    multipart:
+      enabled: true
+      max-file-size: 200MB
+      max-request-size: 200MB
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://localhost:3306/my_open_gpt?useSSL=false&serverTimezone=Asia/Shanghai&characterEncoding=utf8}
+    username: ${SPRING_DATASOURCE_USERNAME:root}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+debug: true
+security:
+  jwt:
+    secret: ${SECURITY_JWT_SECRET:}
+    expiration-seconds: ${SECURITY_JWT_EXPIRATION_SECONDS:86400}
+app:
+  security:
+    # 敏感字段（上游 API Key 等）落库加密密钥：Base64 编码的 32 字节（AES-256）。
+    # 生产环境必须通过 APP_SECURITY_ENCRYPTION_KEY 配置，否则凭证仍以明文落库。
+    encryption-key: ${APP_SECURITY_ENCRYPTION_KEY:}
+  version: 0.0.1-SNAPSHOT
+  chat-context:
+    default-context-window-tokens: 100000
+    default-reserve-output-tokens: 2048
+    min-context-budget-tokens: 1000
+    max-context-messages: 24
+    summary-max-items: 10
+    summary-max-chars: 1200
+    recent-complete-messages: 12
+    session-memory-enabled: true
+    session-memory-top-k: 6
+    session-memory-score-threshold: 0.35
+    session-memory-index-batch-size: 64
+    session-memory-collection-name: chat_session_message
+  model-gateway:
+    # Java 侧只保留 Python AI Gateway 转发入口；模型协议、MCP 工具调用和 agent loop 均由 Python 负责。
+    # 默认上游渠道配置仍由 Java 管理，并在每次请求时随业务上下文转发给 Python 网关。
+    base-url: ${APP_MODEL_GATEWAY_BASE_URL:https://api.example.com}
+    api-key: ${APP_MODEL_GATEWAY_API_KEY:}
+    timeout-seconds: ${APP_MODEL_GATEWAY_TIMEOUT_SECONDS:300}
+    python:
+      # FastAPI AI 网关地址。把 client 改成 python 后，普通文本聊天会转发到该地址。
+      base-url: ${APP_MODEL_GATEWAY_PYTHON_BASE_URL:http://localhost:8001}
+      # 内部服务 token，仅用于 Java 与 Python 网关之间的服务到服务调用，不等同于用户登录 token。
+      api-key: ${APP_MODEL_GATEWAY_PYTHON_API_KEY:}
+      connect-timeout-ms: ${APP_MODEL_GATEWAY_PYTHON_CONNECT_TIMEOUT_MS:5000}
+      read-timeout-ms: ${APP_MODEL_GATEWAY_PYTHON_READ_TIMEOUT_MS:300000}
+      # 启用后，Python 网关在自身进程内完成 LangChain bind_tools、MCP 调用和工具循环，Java 不再注入 MCP tools。
+      mcp-agent-enabled: ${APP_MODEL_GATEWAY_PYTHON_MCP_AGENT_ENABLED:false}
+server:
+  port: 8080
+  tomcat:
+    max-http-form-post-size: 209715200
+    max-swallow-size: 209715200
+logging:
+  file:
+    # 后端运行日志会写入 java-backend/logs/my-gpt-backend.log，方便本地排查请求和上游返回。
+    name: logs/my-gpt-backend.log
+  logback:
+    rollingpolicy:
+      # 每天或单文件超过 50MB 时滚动，最多保留 30 天，避免完整请求/响应日志无限增长。
+      file-name-pattern: logs/my-gpt-backend.%d{yyyy-MM-dd}.%i.log
+      max-file-size: 50MB
+      max-history: 30
+      total-size-cap: 2GB
+  # level:
+    # 项目自身日志打开到 DEBUG，便于排查业务流程、参数校验和异常分支。
+    # com.mygpt.javabackend: DEBUG
+    # MyBatis 调试日志用于观察 Mapper 执行和 SQL 参数绑定情况。
+    # org.mybatis: DEBUG

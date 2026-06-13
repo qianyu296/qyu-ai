@@ -1,0 +1,809 @@
+{
+  "description": "Realistic Chinese RAG retrieval golden set for enterprise-style knowledge-base QA. Cases cover exact module names, section questions, tables, operations, troubleshooting, permission policy, and synonym phrasing.",
+  "version": 1,
+  "notes": [
+    "This dataset is deterministic: candidates are embedded in the file so it can run without a live vector database.",
+    "expected_refs checks exact source/chunk hits; expected_files and expected_sections check broader retrieval quality.",
+    "Use this as a regression suite before changing chunking, sparse retrieval, rerank, or postprocessing."
+  ],
+  "cases": [
+    {
+      "id": "warehouse-usecase-exact",
+      "tags": ["warehouse", "usecase", "exact_module"],
+      "query": "帮我查一下仓库管理模块的用例",
+      "expected_refs": ["wms-usecase-warehouse"],
+      "expected_files": ["file_wms_design"],
+      "expected_sections": ["2.3 用例分析", "仓库管理模块"],
+      "knowledge": {
+        "collectionIds": ["kb_wms"],
+        "topK": 4,
+        "scoreThreshold": 0.0,
+        "useLlamaIndexRetriever": false,
+        "candidates": [
+          {
+            "source_id": "wms-usecase-overview",
+            "knowledge_id": "kb_wms",
+            "file_id": "file_wms_design",
+            "filename": "企业仓储管理系统设计说明书.docx",
+            "score": 0.86,
+            "embedding_ref": "emb_wms_usecase_overview",
+            "content": "2.2 系统用例图：本系统涉及超级管理员、系统管理员、仓库管理员三个角色。超级管理员涉及用户管理、系统配置、权限管理等用例。",
+            "metadata": {
+              "section_title": "2.2 系统用例图",
+              "heading_path": ["2 系统分析", "2.2 系统用例图"],
+              "content_type": "body"
+            }
+          },
+          {
+            "source_id": "wms-usecase-warehouse",
+            "knowledge_id": "kb_wms",
+            "file_id": "file_wms_design",
+            "filename": "企业仓储管理系统设计说明书.docx",
+            "score": 0.74,
+            "embedding_ref": "emb_wms_usecase_warehouse",
+            "content": "2.3 用例分析：仓库管理模块的用例包括新增仓库、编辑仓库、删除仓库、查询仓库、查看仓库详情和维护仓库状态。系统管理员可进行仓库基础资料维护，仓库管理员可查看仓库信息并进行库存相关操作。",
+            "metadata": {
+              "section_title": "2.3 用例分析",
+              "heading_path": ["2 系统分析", "2.3 用例分析", "仓库管理模块"],
+              "content_type": "body"
+            }
+          },
+          {
+            "source_id": "wms-manual-inbound",
+            "knowledge_id": "kb_wms",
+            "file_id": "file_wms_manual",
+            "filename": "仓储系统操作手册.docx",
+            "score": 0.91,
+            "embedding_ref": "emb_wms_manual_inbound",
+            "content": "4.4.1 入库管理：仓库管理员点击入库管理按钮进入列表页，可新增入库单、提交入库单、确认入库和查询入库记录。",
+            "metadata": {
+              "section_title": "4.4.1 入库管理",
+              "heading_path": ["4 操作手册", "4.4 仓库管理员操作手册", "4.4.1 入库管理"],
+              "content_type": "body"
+            }
+          },
+          {
+            "source_id": "wms-toc",
+            "knowledge_id": "kb_wms",
+            "file_id": "file_wms_design",
+            "filename": "企业仓储管理系统设计说明书.docx",
+            "score": 0.93,
+            "embedding_ref": "emb_wms_toc",
+            "content": "目录：4.3.1 仓库管理 153；4.4.1 入库管理 171；4.4.2 出库管理 173；4.4.3 库存查询 175。",
+            "metadata": {
+              "section_title": "目录",
+              "content_type": "toc"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "warehouse-usecase-synonym",
+      "tags": ["warehouse", "usecase", "synonym"],
+      "query": "仓库资料维护有哪些操作？",
+      "expected_refs": ["wms-usecase-warehouse"],
+      "expected_files": ["file_wms_design"],
+      "expected_sections": ["仓库管理模块"],
+      "knowledge": {
+        "collectionIds": ["kb_wms"],
+        "topK": 4,
+        "scoreThreshold": 0.0,
+        "useLlamaIndexRetriever": false,
+        "candidates": [
+          {
+            "source_id": "wms-usecase-warehouse",
+            "knowledge_id": "kb_wms",
+            "file_id": "file_wms_design",
+            "filename": "企业仓储管理系统设计说明书.docx",
+            "score": 0.77,
+            "embedding_ref": "emb_wms_usecase_warehouse",
+            "content": "仓库管理模块用于维护仓库基础资料。系统管理员可以新增仓库、编辑仓库、删除仓库、查询仓库、查看仓库详情和维护仓库状态。",
+            "metadata": {
+              "section_title": "仓库管理模块",
+              "heading_path": ["2 系统分析", "2.3 用例分析", "仓库管理模块"],
+              "content_type": "body"
+            }
+          },
+          {
+            "source_id": "wms-product-category",
+            "knowledge_id": "kb_wms",
+            "file_id": "file_wms_design",
+            "filename": "企业仓储管理系统设计说明书.docx",
+            "score": 0.84,
+            "embedding_ref": "emb_wms_category",
+            "content": "商品分类模块用于维护商品分类基础资料，包括新增分类、编辑分类、删除分类和查询分类。",
+            "metadata": {
+              "section_title": "商品分类模块",
+              "content_type": "body"
+            }
+          },
+          {
+            "source_id": "wms-system-admin",
+            "knowledge_id": "kb_wms",
+            "file_id": "file_wms_design",
+            "filename": "企业仓储管理系统设计说明书.docx",
+            "score": 0.82,
+            "embedding_ref": "emb_wms_system_admin",
+            "content": "系统管理员负责维护仓库、商品分类、商品品牌、商品单位和商品管理等基础数据。",
+            "metadata": {
+              "section_title": "系统管理员职责",
+              "content_type": "body"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "warehouse-admin-manual-inbound",
+      "tags": ["warehouse", "manual", "workflow"],
+      "query": "仓库管理员怎么进行入库确认？",
+      "expected_refs": ["wms-inbound-confirm"],
+      "expected_files": ["file_wms_manual"],
+      "expected_sections": ["4.4.1 入库管理"],
+      "knowledge": {
+        "collectionIds": ["kb_wms"],
+        "topK": 4,
+        "scoreThreshold": 0.0,
+        "useLlamaIndexRetriever": false,
+        "candidates": [
+          {
+            "source_id": "wms-inbound-confirm",
+            "knowledge_id": "kb_wms",
+            "file_id": "file_wms_manual",
+            "filename": "仓储系统操作手册.docx",
+            "score": 0.79,
+            "embedding_ref": "emb_wms_inbound_confirm",
+            "content": "4.4.1 入库管理：仓库管理员登录成功后，点击左侧入库管理进入入库单列表。选择待入库记录后点击确认入库，系统弹出二次确认窗口，确认后更新库存并将入库单状态改为已入库。",
+            "metadata": {
+              "section_title": "4.4.1 入库管理",
+              "heading_path": ["4 操作手册", "4.4 仓库管理员操作手册", "4.4.1 入库管理"],
+              "content_type": "body"
+            }
+          },
+          {
+            "source_id": "wms-outbound-confirm",
+            "knowledge_id": "kb_wms",
+            "file_id": "file_wms_manual",
+            "filename": "仓储系统操作手册.docx",
+            "score": 0.88,
+            "embedding_ref": "emb_wms_outbound_confirm",
+            "content": "4.4.2 出库管理：仓库管理员可以查询出库单并确认出库，确认后系统扣减对应仓库商品库存。",
+            "metadata": {
+              "section_title": "4.4.2 出库管理",
+              "content_type": "body"
+            }
+          },
+          {
+            "source_id": "wms-stock-query",
+            "knowledge_id": "kb_wms",
+            "file_id": "file_wms_manual",
+            "filename": "仓储系统操作手册.docx",
+            "score": 0.82,
+            "embedding_ref": "emb_wms_stock_query",
+            "content": "4.4.3 库存查询：仓库管理员在库存查询页面输入商品名称或编码后，可以查看各仓库库存数量。",
+            "metadata": {
+              "section_title": "4.4.3 库存查询",
+              "content_type": "body"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "warehouse-admin-manual-outbound",
+      "tags": ["warehouse", "manual", "workflow"],
+      "query": "出库单确认后系统会做什么？",
+      "expected_refs": ["wms-outbound-confirm"],
+      "expected_files": ["file_wms_manual"],
+      "expected_sections": ["4.4.2 出库管理"],
+      "knowledge": {
+        "collectionIds": ["kb_wms"],
+        "topK": 4,
+        "scoreThreshold": 0.0,
+        "useLlamaIndexRetriever": false,
+        "candidates": [
+          {
+            "source_id": "wms-inbound-confirm",
+            "knowledge_id": "kb_wms",
+            "file_id": "file_wms_manual",
+            "filename": "仓储系统操作手册.docx",
+            "score": 0.82,
+            "embedding_ref": "emb_wms_inbound_confirm",
+            "content": "确认入库后系统增加对应仓库商品库存，并将入库单状态改为已入库。",
+            "metadata": {
+              "section_title": "4.4.1 入库管理",
+              "content_type": "body"
+            }
+          },
+          {
+            "source_id": "wms-outbound-confirm",
+            "knowledge_id": "kb_wms",
+            "file_id": "file_wms_manual",
+            "filename": "仓储系统操作手册.docx",
+            "score": 0.78,
+            "embedding_ref": "emb_wms_outbound_confirm",
+            "content": "4.4.2 出库管理：仓库管理员点击确认出库后，系统弹出二次确认窗口。确认成功后系统扣减对应仓库商品库存，将出库单状态更新为已出库，并记录操作时间。",
+            "metadata": {
+              "section_title": "4.4.2 出库管理",
+              "heading_path": ["4 操作手册", "4.4 仓库管理员操作手册", "4.4.2 出库管理"],
+              "content_type": "body"
+            }
+          },
+          {
+            "source_id": "wms-toc",
+            "knowledge_id": "kb_wms",
+            "file_id": "file_wms_design",
+            "filename": "企业仓储管理系统设计说明书.docx",
+            "score": 0.9,
+            "embedding_ref": "emb_wms_toc_2",
+            "content": "目录：4.4.1 入库管理 171；4.4.2 出库管理 173；4.4.3 库存查询 175。",
+            "metadata": {
+              "section_title": "目录",
+              "content_type": "toc"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "warehouse-stock-query",
+      "tags": ["warehouse", "manual", "exact_module"],
+      "query": "库存查询页面可以按照什么查库存？",
+      "expected_refs": ["wms-stock-query"],
+      "expected_files": ["file_wms_manual"],
+      "expected_sections": ["4.4.3 库存查询"],
+      "knowledge": {
+        "collectionIds": ["kb_wms"],
+        "topK": 4,
+        "scoreThreshold": 0.0,
+        "useLlamaIndexRetriever": false,
+        "candidates": [
+          {
+            "source_id": "wms-stock-query",
+            "knowledge_id": "kb_wms",
+            "file_id": "file_wms_manual",
+            "filename": "仓储系统操作手册.docx",
+            "score": 0.76,
+            "embedding_ref": "emb_wms_stock_query",
+            "content": "4.4.3 库存查询：在库存查询页面，仓库管理员可以输入商品名称、商品编码、仓库名称等条件查询仓库商品库存。",
+            "metadata": {
+              "section_title": "4.4.3 库存查询",
+              "heading_path": ["4 操作手册", "4.4 仓库管理员操作手册", "4.4.3 库存查询"],
+              "content_type": "body"
+            }
+          },
+          {
+            "source_id": "wms-warehouse-query",
+            "knowledge_id": "kb_wms",
+            "file_id": "file_wms_design",
+            "filename": "企业仓储管理系统设计说明书.docx",
+            "score": 0.83,
+            "embedding_ref": "emb_wms_warehouse_query",
+            "content": "仓库管理模块支持按仓库名称、仓库编码和仓库状态查询仓库基础资料。",
+            "metadata": {
+              "section_title": "仓库管理模块",
+              "content_type": "body"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "table-membership-limits",
+      "tags": ["table", "membership", "policy"],
+      "query": "专业版会员每天可以上传多少个知识库文档？",
+      "expected_refs": ["membership-plan-table"],
+      "expected_files": ["file_membership_policy"],
+      "expected_sections": ["会员权益表"],
+      "knowledge": {
+        "collectionIds": ["kb_policy"],
+        "topK": 4,
+        "scoreThreshold": 0.0,
+        "useLlamaIndexRetriever": false,
+        "candidates": [
+          {
+            "source_id": "membership-plan-table",
+            "knowledge_id": "kb_policy",
+            "file_id": "file_membership_policy",
+            "filename": "会员权益与用量策略.docx",
+            "score": 0.73,
+            "embedding_ref": "emb_membership_table",
+            "content": "[TABLE_START]\n| 套餐 | 每日对话 | 知识库文档 | 可用模型 |\n| --- | ---: | ---: | --- |\n| 免费版 | 50 | 3 | 基础模型 |\n| 专业版 | 1000 | 100 | 全部标准模型 |\n| 企业版 | 不限 | 不限 | 专属模型与私有知识库 |\n[TABLE_END]",
+            "metadata": {
+              "section_title": "会员权益表",
+              "heading_path": ["会员策略", "会员权益表"],
+              "content_type": "table"
+            }
+          },
+          {
+            "source_id": "membership-upgrade-flow",
+            "knowledge_id": "kb_policy",
+            "file_id": "file_membership_policy",
+            "filename": "会员权益与用量策略.docx",
+            "score": 0.86,
+            "embedding_ref": "emb_membership_upgrade",
+            "content": "用户可以在会员中心选择套餐并提交订单，支付成功后系统更新会员到期时间。",
+            "metadata": {
+              "section_title": "会员升级流程",
+              "content_type": "body"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "table-model-routing",
+      "tags": ["table", "model", "routing"],
+      "query": "模型路由的权重字段叫什么？",
+      "expected_refs": ["model-routing-table"],
+      "expected_files": ["file_model_admin"],
+      "expected_sections": ["模型路由配置表"],
+      "knowledge": {
+        "collectionIds": ["kb_admin"],
+        "topK": 4,
+        "scoreThreshold": 0.0,
+        "useLlamaIndexRetriever": false,
+        "candidates": [
+          {
+            "source_id": "model-routing-table",
+            "knowledge_id": "kb_admin",
+            "file_id": "file_model_admin",
+            "filename": "模型管理后台说明.docx",
+            "score": 0.71,
+            "embedding_ref": "emb_model_routing_table",
+            "content": "[TABLE_START]\n| 字段 | 类型 | 说明 |\n| --- | --- | --- |\n| upstream_id | string | 上游渠道 ID |\n| base_model_id | string | 基座模型 ID |\n| route_weight | number | 模型路由权重，数值越大越优先 |\n| is_active | boolean | 是否启用 |\n[TABLE_END]",
+            "metadata": {
+              "section_title": "模型路由配置表",
+              "heading_path": ["模型管理", "模型路由配置表"],
+              "content_type": "table"
+            }
+          },
+          {
+            "source_id": "model-public-list",
+            "knowledge_id": "kb_admin",
+            "file_id": "file_model_admin",
+            "filename": "模型管理后台说明.docx",
+            "score": 0.85,
+            "embedding_ref": "emb_model_public_list",
+            "content": "前台模型列表会展示已启用模型，包含模型名称、描述、头像和标签。",
+            "metadata": {
+              "section_title": "前台模型列表",
+              "content_type": "body"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "troubleshoot-rerank-config",
+      "tags": ["troubleshooting", "rerank", "config"],
+      "query": "rerank 模型在哪里配置？",
+      "expected_refs": ["rag-rerank-settings"],
+      "expected_files": ["file_rag_ops"],
+      "expected_sections": ["Rerank 配置"],
+      "knowledge": {
+        "collectionIds": ["kb_rag_ops"],
+        "topK": 4,
+        "scoreThreshold": 0.0,
+        "useLlamaIndexRetriever": false,
+        "candidates": [
+          {
+            "source_id": "rag-rerank-settings",
+            "knowledge_id": "kb_rag_ops",
+            "file_id": "file_rag_ops",
+            "filename": "RAG 运维手册.md",
+            "score": 0.75,
+            "embedding_ref": "emb_rag_rerank_settings",
+            "content": "Rerank 配置位于管理后台的系统设置页面。管理员可以配置 rerank provider、base URL、API key 和 reranking model。保存后 Java 会在聊天上下文请求中传给 Python AI Gateway。",
+            "metadata": {
+              "section_title": "Rerank 配置",
+              "heading_path": ["RAG 运维", "Rerank 配置"],
+              "content_type": "body"
+            }
+          },
+          {
+            "source_id": "rag-embedding-settings",
+            "knowledge_id": "kb_rag_ops",
+            "file_id": "file_rag_ops",
+            "filename": "RAG 运维手册.md",
+            "score": 0.87,
+            "embedding_ref": "emb_rag_embedding_settings",
+            "content": "Embedding 配置位于管理后台的检索设置中，可配置 embedding engine、model、base URL 和 API key。",
+            "metadata": {
+              "section_title": "Embedding 配置",
+              "content_type": "body"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "troubleshoot-index-timeout",
+      "tags": ["troubleshooting", "indexing", "timeout"],
+      "query": "上传文件后重建索引超时应该看什么状态？",
+      "expected_refs": ["rag-index-status"],
+      "expected_files": ["file_rag_ops"],
+      "expected_sections": ["后台索引状态"],
+      "knowledge": {
+        "collectionIds": ["kb_rag_ops"],
+        "topK": 4,
+        "scoreThreshold": 0.0,
+        "useLlamaIndexRetriever": false,
+        "candidates": [
+          {
+            "source_id": "rag-index-status",
+            "knowledge_id": "kb_rag_ops",
+            "file_id": "file_rag_ops",
+            "filename": "RAG 运维手册.md",
+            "score": 0.78,
+            "embedding_ref": "emb_rag_index_status",
+            "content": "后台索引状态：文件加入知识库后会先标记为 processing。索引任务完成后，process_status 会变为 indexed 或 embedding_failed。process_result_json 中包含 index_started_at、index_finished_at、index_elapsed_ms、index_status 和 embedding_error。",
+            "metadata": {
+              "section_title": "后台索引状态",
+              "heading_path": ["RAG 运维", "后台索引状态"],
+              "content_type": "body"
+            }
+          },
+          {
+            "source_id": "rag-upload-limit",
+            "knowledge_id": "kb_rag_ops",
+            "file_id": "file_rag_ops",
+            "filename": "RAG 运维手册.md",
+            "score": 0.85,
+            "embedding_ref": "emb_rag_upload_limit",
+            "content": "文件上传接口支持 Markdown、PDF、Word 等格式，单文件大小限制为 50MB。",
+            "metadata": {
+              "section_title": "文件上传限制",
+              "content_type": "body"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "troubleshoot-no-knowledge-context",
+      "tags": ["troubleshooting", "retrieval", "diagnostics"],
+      "query": "模型看不到知识库时应该检查哪些字段？",
+      "expected_refs": ["rag-context-diagnostics"],
+      "expected_files": ["file_rag_ops"],
+      "expected_sections": ["检索诊断字段"],
+      "knowledge": {
+        "collectionIds": ["kb_rag_ops"],
+        "topK": 4,
+        "scoreThreshold": 0.0,
+        "useLlamaIndexRetriever": false,
+        "candidates": [
+          {
+            "source_id": "rag-context-diagnostics",
+            "knowledge_id": "kb_rag_ops",
+            "file_id": "file_rag_ops",
+            "filename": "RAG 运维手册.md",
+            "score": 0.74,
+            "embedding_ref": "emb_rag_context_diag",
+            "content": "检索诊断字段：模型看不到知识库时，优先检查 knowledge_context.status、retriever_status、retriever_items、selected_rag_items、rerank_status、budget_status 和 dropped_items。items 为空通常表示召回为空、权限过滤后为空或预算耗尽。",
+            "metadata": {
+              "section_title": "检索诊断字段",
+              "heading_path": ["RAG 运维", "检索诊断字段"],
+              "content_type": "body"
+            }
+          },
+          {
+            "source_id": "rag-query-rewrite",
+            "knowledge_id": "kb_rag_ops",
+            "file_id": "file_rag_ops",
+            "filename": "RAG 运维手册.md",
+            "score": 0.88,
+            "embedding_ref": "emb_rag_query_rewrite",
+            "content": "query_rewrite_status 表示查询改写状态。unchanged 表示未改写，rewritten_query 是最终用于检索的查询。",
+            "metadata": {
+              "section_title": "查询改写字段",
+              "content_type": "body"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "auth-knowledge-permission",
+      "tags": ["permission", "knowledge", "security"],
+      "query": "共享知识库如何判断用户有没有读取权限？",
+      "expected_refs": ["knowledge-access-grants"],
+      "expected_files": ["file_permission_design"],
+      "expected_sections": ["知识库访问授权"],
+      "knowledge": {
+        "collectionIds": ["kb_security"],
+        "topK": 4,
+        "scoreThreshold": 0.0,
+        "useLlamaIndexRetriever": false,
+        "candidates": [
+          {
+            "source_id": "knowledge-access-grants",
+            "knowledge_id": "kb_security",
+            "file_id": "file_permission_design",
+            "filename": "权限模型设计.md",
+            "score": 0.77,
+            "embedding_ref": "emb_knowledge_access",
+            "content": "知识库访问授权：KnowledgeBase.access_grants_json 保存共享范围。读取知识库图谱、关系和检索上下文时，AuthorizationService 会根据资源所有者、角色、用户授权和 read 权限判断当前用户是否可读。",
+            "metadata": {
+              "section_title": "知识库访问授权",
+              "heading_path": ["权限模型", "知识库访问授权"],
+              "content_type": "body"
+            }
+          },
+          {
+            "source_id": "model-access-grants",
+            "knowledge_id": "kb_security",
+            "file_id": "file_permission_design",
+            "filename": "权限模型设计.md",
+            "score": 0.84,
+            "embedding_ref": "emb_model_access",
+            "content": "模型访问授权通过 access_grants 控制，前台只展示当前用户可使用的模型。",
+            "metadata": {
+              "section_title": "模型访问授权",
+              "content_type": "body"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "section-background",
+      "tags": ["section", "background", "long_doc"],
+      "query": "这个仓储系统项目背景是什么？",
+      "expected_refs": ["wms-project-background"],
+      "expected_files": ["file_wms_design"],
+      "expected_sections": ["1.1 项目背景"],
+      "knowledge": {
+        "collectionIds": ["kb_wms"],
+        "topK": 4,
+        "scoreThreshold": 0.0,
+        "useLlamaIndexRetriever": false,
+        "candidates": [
+          {
+            "source_id": "wms-project-background",
+            "knowledge_id": "kb_wms",
+            "file_id": "file_wms_design",
+            "filename": "企业仓储管理系统设计说明书.docx",
+            "score": 0.76,
+            "embedding_ref": "emb_wms_background",
+            "content": "1.1 项目背景：随着企业业务规模扩大，传统人工仓库管理在库存准确性、出入库效率、数据追溯和协同管理方面存在不足，因此需要建设企业仓储管理系统。",
+            "metadata": {
+              "section_title": "1.1 项目背景",
+              "heading_path": ["1 设计任务", "1.1 项目背景"],
+              "content_type": "body"
+            }
+          },
+          {
+            "source_id": "wms-tech-stack",
+            "knowledge_id": "kb_wms",
+            "file_id": "file_wms_design",
+            "filename": "企业仓储管理系统设计说明书.docx",
+            "score": 0.84,
+            "embedding_ref": "emb_wms_tech_stack",
+            "content": "系统采用前后端分离架构，后端负责业务接口和数据持久化，前端负责页面交互。",
+            "metadata": {
+              "section_title": "技术方案",
+              "content_type": "body"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "section-acknowledgement-negative",
+      "tags": ["section", "near_miss", "long_doc"],
+      "query": "致谢部分主要感谢了谁？",
+      "expected_refs": ["wms-acknowledgement"],
+      "expected_files": ["file_wms_design"],
+      "expected_sections": ["4.5 致谢"],
+      "knowledge": {
+        "collectionIds": ["kb_wms"],
+        "topK": 4,
+        "scoreThreshold": 0.0,
+        "useLlamaIndexRetriever": false,
+        "candidates": [
+          {
+            "source_id": "wms-acknowledgement",
+            "knowledge_id": "kb_wms",
+            "file_id": "file_wms_design",
+            "filename": "企业仓储管理系统设计说明书.docx",
+            "score": 0.72,
+            "embedding_ref": "emb_wms_ack",
+            "content": "4.5 致谢：感谢指导老师在毕业设计选题、系统设计、论文撰写和修改过程中给予的耐心指导，也感谢同学和家人在开发测试阶段提供的帮助与支持。",
+            "metadata": {
+              "section_title": "4.5 致谢",
+              "heading_path": ["4 系统实现", "4.5 致谢"],
+              "content_type": "body"
+            }
+          },
+          {
+            "source_id": "wms-reference",
+            "knowledge_id": "kb_wms",
+            "file_id": "file_wms_design",
+            "filename": "企业仓储管理系统设计说明书.docx",
+            "score": 0.89,
+            "embedding_ref": "emb_wms_reference",
+            "content": "参考文献列出了仓储管理系统、Spring Boot、Vue 和数据库设计相关资料。",
+            "metadata": {
+              "section_title": "参考文献",
+              "content_type": "body"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "multi-doc-api-error",
+      "tags": ["api", "error", "multi_doc"],
+      "query": "后端接口返回错误时前端应该优先读取哪个字段？",
+      "expected_refs": ["api-error-contract"],
+      "expected_files": ["file_api_contract"],
+      "expected_sections": ["错误响应约定"],
+      "knowledge": {
+        "collectionIds": ["kb_frontend", "kb_backend"],
+        "topK": 4,
+        "scoreThreshold": 0.0,
+        "useLlamaIndexRetriever": false,
+        "candidates": [
+          {
+            "source_id": "frontend-axios-client",
+            "knowledge_id": "kb_frontend",
+            "file_id": "file_frontend_api",
+            "filename": "前端 API 客户端设计.md",
+            "score": 0.85,
+            "embedding_ref": "emb_frontend_axios",
+            "content": "前端请求统一通过 axios client，401 时清理 token，超时映射为 Request timeout。",
+            "metadata": {
+              "section_title": "Axios 客户端",
+              "content_type": "body"
+            }
+          },
+          {
+            "source_id": "api-error-contract",
+            "knowledge_id": "kb_backend",
+            "file_id": "file_api_contract",
+            "filename": "API 设计文档.md",
+            "score": 0.76,
+            "embedding_ref": "emb_api_error",
+            "content": "错误响应约定：后端业务异常返回 JSON，前端展示错误时优先读取 detail 字段；如果 detail 是数组，则拼接数组中的 msg。",
+            "metadata": {
+              "section_title": "错误响应约定",
+              "heading_path": ["API 设计", "错误响应约定"],
+              "content_type": "body"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "multi-doc-streaming-fetch-exception",
+      "tags": ["frontend", "streaming", "axios"],
+      "query": "为什么聊天流接口还保留 fetch？",
+      "expected_refs": ["frontend-streaming-exception"],
+      "expected_files": ["file_frontend_api"],
+      "expected_sections": ["流式接口例外"],
+      "knowledge": {
+        "collectionIds": ["kb_frontend"],
+        "topK": 4,
+        "scoreThreshold": 0.0,
+        "useLlamaIndexRetriever": false,
+        "candidates": [
+          {
+            "source_id": "frontend-streaming-exception",
+            "knowledge_id": "kb_frontend",
+            "file_id": "file_frontend_api",
+            "filename": "前端 API 客户端设计.md",
+            "score": 0.77,
+            "embedding_ref": "emb_frontend_streaming",
+            "content": "流式接口例外：普通 HTTP 请求统一使用 axios。聊天补全、断流恢复和文件处理状态 SSE 需要读取浏览器 Response.body 的 ReadableStream，因此保留 fetch，避免 axios 在浏览器中缓冲响应导致无法逐块消费。",
+            "metadata": {
+              "section_title": "流式接口例外",
+              "heading_path": ["API 客户端", "流式接口例外"],
+              "content_type": "body"
+            }
+          },
+          {
+            "source_id": "frontend-axios-client",
+            "knowledge_id": "kb_frontend",
+            "file_id": "file_frontend_api",
+            "filename": "前端 API 客户端设计.md",
+            "score": 0.86,
+            "embedding_ref": "emb_frontend_axios",
+            "content": "普通 HTTP 请求统一使用 axios，包含 get、post、put、delete、upload 和图片下载。",
+            "metadata": {
+              "section_title": "Axios 客户端",
+              "content_type": "body"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "pdf-page-metadata",
+      "tags": ["pdf", "metadata", "future"],
+      "query": "PDF 结构化抽取后应该保留哪些页级信息？",
+      "expected_refs": ["pdf-page-structure"],
+      "expected_files": ["file_rag_plan"],
+      "expected_sections": ["PDF 结构化抽取"],
+      "knowledge": {
+        "collectionIds": ["kb_rag_plan"],
+        "topK": 4,
+        "scoreThreshold": 0.0,
+        "useLlamaIndexRetriever": false,
+        "candidates": [
+          {
+            "source_id": "pdf-page-structure",
+            "knowledge_id": "kb_rag_plan",
+            "file_id": "file_rag_plan",
+            "filename": "RAG 改进计划.md",
+            "score": 0.74,
+            "embedding_ref": "emb_pdf_page_structure",
+            "content": "PDF 结构化抽取：后续应保留页码 metadata、页标题或章节识别结果、表格抽取结果和页窗口扩展信息，使引用能够定位到具体页。",
+            "metadata": {
+              "section_title": "PDF 结构化抽取",
+              "heading_path": ["后续计划", "PDF 结构化抽取"],
+              "content_type": "body"
+            }
+          },
+          {
+            "source_id": "docx-structure",
+            "knowledge_id": "kb_rag_plan",
+            "file_id": "file_rag_plan",
+            "filename": "RAG 改进计划.md",
+            "score": 0.88,
+            "embedding_ref": "emb_docx_structure",
+            "content": "DOCX 结构化抽取已经支持 heading style、编号标题、表格转 Markdown table 和 section metadata。",
+            "metadata": {
+              "section_title": "DOCX 结构化抽取",
+              "content_type": "body"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "budget-truncation-long-section",
+      "tags": ["budget", "long_section", "postprocess"],
+      "query": "RAG 上下文预算不够时会怎样？",
+      "expected_refs": ["rag-budget-policy"],
+      "expected_files": ["file_rag_ops"],
+      "expected_sections": ["上下文预算"],
+      "knowledge": {
+        "collectionIds": ["kb_rag_ops"],
+        "topK": 4,
+        "scoreThreshold": 0.0,
+        "useLlamaIndexRetriever": false,
+        "candidates": [
+          {
+            "source_id": "rag-budget-policy",
+            "knowledge_id": "kb_rag_ops",
+            "file_id": "file_rag_ops",
+            "filename": "RAG 运维手册.md",
+            "score": 0.79,
+            "embedding_ref": "emb_rag_budget",
+            "content": "上下文预算：Python AI Gateway 会按 token budget 组装知识上下文。单个片段过长时会截断并标记 truncated；预算耗尽时后续片段会被 dropped。状态字段包括 budget_status、truncated_items 和 dropped_items。",
+            "metadata": {
+              "section_title": "上下文预算",
+              "heading_path": ["RAG 运维", "上下文预算"],
+              "content_type": "body"
+            }
+          },
+          {
+            "source_id": "rag-auto-merge",
+            "knowledge_id": "kb_rag_ops",
+            "file_id": "file_rag_ops",
+            "filename": "RAG 运维手册.md",
+            "score": 0.84,
+            "embedding_ref": "emb_rag_auto_merge",
+            "content": "自动合并后处理会根据 parent_id 和 context_window 合并相邻片段，减少 chunk 边界导致的上下文断裂。",
+            "metadata": {
+              "section_title": "自动合并",
+              "content_type": "body"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

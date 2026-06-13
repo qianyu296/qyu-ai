@@ -62,11 +62,6 @@ type RawPublicModel = Partial<Model> & {
   }
 }
 
-function getAuthHeaders() {
-  const token = localStorage.getItem('token')
-  return token ? { Authorization: `Bearer ${token}` } : {}
-}
-
 function resolveActiveFlag(value: {
   isActive?: boolean
   is_active?: boolean
@@ -171,35 +166,16 @@ function toModelAdminPayload(body: CreateModelAdminRequest | UpdateModelAdminReq
   }
 }
 
-async function fetchModelEndpoint(path: string): Promise<ModelsResponse> {
-  const response = await fetch(path, {
-    headers: getAuthHeaders(),
-    credentials: 'include',
-  })
-
-  if (response.status === 401) {
-    localStorage.removeItem('token')
-    throw new Error('Unauthorized')
-  }
-
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({ detail: response.statusText }))
-    throw error
-  }
-
-  return response.json() as Promise<ModelsResponse>
-}
-
 export const modelApi = {
   async getModels(): Promise<ModelsResponse> {
-    const response = await fetchModelEndpoint('/api/models')
+    const response = await apiClient.request<ModelsResponse>('/api/models')
     return {
       data: (response.data ?? []).map((model) => normalizePublicModel(model as RawPublicModel)),
     }
   },
 
   async getBaseModels(): Promise<ModelsResponse> {
-    const response = await fetchModelEndpoint('/api/models/base')
+    const response = await apiClient.request<ModelsResponse>('/api/models/base')
     return {
       data: response.data ?? [],
     }

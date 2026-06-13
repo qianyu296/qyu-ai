@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
+
 
 @dataclass(frozen=True)
 class RagBuildResult:
@@ -413,7 +415,7 @@ class LlamaIndexRagAdapter:
         )
         if configured_key:
             return configured_key
-        known_keys = ["window", "sentence_window", "context_window", "llamaindex_window"]
+        known_keys = ["section_context", "window", "sentence_window", "context_window", "llamaindex_window"]
         for candidate in self._candidate_items(knowledge):
             metadata = self._raw_metadata(candidate)
             for key in known_keys:
@@ -489,6 +491,10 @@ class LlamaIndexRagAdapter:
             "direction": "rewrite",
             "reason": "query_rewrite" if need_query else None,
             "topK": self._positive_int(knowledge.get("topK") or knowledge.get("top_k"), default=6),
+            "candidatePoolSize": self._positive_int(
+                knowledge.get("candidatePoolSize") or knowledge.get("candidate_pool_size"),
+                default=self._positive_int(knowledge.get("topK") or knowledge.get("top_k"), default=6),
+            ),
             "scoreThreshold": self._float_value(knowledge.get("scoreThreshold") or knowledge.get("score_threshold")),
         }
 
@@ -502,6 +508,8 @@ class LlamaIndexRagAdapter:
         base_query = current_text or query
         if not base_query:
             return "", "empty"
+        if current_text and not self._looks_context_dependent(base_query):
+            return base_query, "unchanged"
 
         context_hints: list[str] = []
         for message in reversed(recent_messages[-6:]):
@@ -514,6 +522,29 @@ class LlamaIndexRagAdapter:
         if not context_hints:
             return base_query, "unchanged"
         return f"{base_query}\nRecent context: {' | '.join(context_hints)}", "deterministic_context_rewrite"
+
+    def _looks_context_dependent(self, query: str) -> bool:
+        normalized = self._compact_text(query).lower()
+        if len(normalized) <= 12:
+            return True
+        return any(marker in normalized for marker in [
+            "它",
+            "他",
+            "她",
+            "这个",
+            "那个",
+            "这些",
+            "那些",
+            "上述",
+            "前面",
+            "刚才",
+            "this",
+            "that",
+            "these",
+            "those",
+            "it ",
+            "its",
+        ])
 
     def _rerank_and_postprocess(
         self,
@@ -548,7 +579,9 @@ class LlamaIndexRagAdapter:
             scored.append((rerank_score, index, candidate | {"rerank_score": rerank_score, "lexical_score": round(lexical_score, 6)}))
         scored.sort(key=lambda item: (item[0], self._score(item[2])), reverse=True)
 
-        scored_candidates, rerank_provider = self._apply_similarity_postprocessor(scored, knowledge)
+        scored_candidates, rerank_provider = self._apply_external_reranker(scored, query, knowledge)
+        if rerank_provider == "deterministic_lexical":
+            scored_candidates, rerank_provider = self._apply_similarity_postprocessor(scored, knowledge)
         scored_candidates.sort(key=lambda item: (self._float_value(item.get("rerank_score")), self._score(item)), reverse=True)
 
         top_k = self._positive_int(knowledge.get("topK") or knowledge.get("top_k"), default=6)
@@ -573,6 +606,128 @@ class LlamaIndexRagAdapter:
         if not selected:
             return [], "filtered", rerank_provider
         return selected, "active", rerank_provider
+
+    def _apply_external_reranker(
+        self,
+        scored: list[tuple[float, int, dict[str, Any]]],
+        query: str,
+        knowledge: dict[str, Any],
+    ) -> tuple[list[dict[str, Any]], str]:
+        provider = self._normalize_reranking_provider(knowledge)
+        if provider in {"", "none", "off", "disabled", "deterministic", "lexical"}:
+            return [candidate for _, _, candidate in sorted(scored, key=lambda item: (item[0], self._score(item[2])), reverse=True)], "deterministic_lexical"
+        if provider not in {"http", "openai", "openai_compatible"}:
+            return [candidate for _, _, candidate in sorted(scored, key=lambda item: (item[0], self._score(item[2])), reverse=True)], f"deterministic_lexical_unsupported_{provider}"
+
+        base_url = self._string_value(
+            knowledge.get("rerankingBaseUrl")
+            or knowledge.get("reranking_base_url")
+            or knowledge.get("rerankBaseUrl")
+            or knowledge.get("rerank_base_url")
+        )
+        model = self._string_value(
+            knowledge.get("rerankingModel")
+            or knowledge.get("reranking_model")
+            or knowledge.get("rerankModel")
+            or knowledge.get("rerank_model")
+        )
+        if not base_url or not model:
+            return [candidate for _, _, candidate in sorted(scored, key=lambda item: (item[0], self._score(item[2])), reverse=True)], "deterministic_lexical_reranker_unconfigured"
+
+        sorted_scored = sorted(scored, key=lambda item: (item[0], self._score(item[2])), reverse=True)
+        documents = [self._string_value(candidate.get("content")) for _, _, candidate in sorted_scored]
+        if not documents:
+            return [], "deterministic_lexical"
+
+        try:
+            scores = self._request_rerank_scores(
+                base_url=base_url,
+                api_key=self._string_value(knowledge.get("rerankingApiKey") or knowledge.get("reranking_api_key")),
+                model=model,
+                query=query,
+                documents=documents,
+            )
+        except Exception:
+            return [candidate for _, _, candidate in sorted_scored], "deterministic_lexical_reranker_failed"
+
+        reranked: list[dict[str, Any]] = []
+        for fallback_rank, (lexical_score, _, candidate) in enumerate(sorted_scored):
+            reranker_score = scores.get(fallback_rank)
+            if reranker_score is None:
+                reranker_score = lexical_score
+            reranked.append(
+                candidate
+                | {
+                    "rerank_score": round(float(reranker_score), 6),
+                    "external_rerank_score": round(float(reranker_score), 6),
+                    "rerank_model": model,
+                }
+            )
+        reranked.sort(key=lambda item: (self._float_value(item.get("rerank_score")), self._score(item)), reverse=True)
+        return reranked, f"{provider}_reranker"
+
+    def _request_rerank_scores(
+        self,
+        *,
+        base_url: str,
+        api_key: str,
+        model: str,
+        query: str,
+        documents: list[str],
+    ) -> dict[int, float]:
+        url = base_url.rstrip("/") + "/rerank"
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = "Bearer " + api_key
+        with httpx.Client(timeout=60.0, trust_env=not self._is_local_url(base_url)) as client:
+            response = client.post(
+                url,
+                headers=headers,
+                json={
+                    "model": model,
+                    "query": query,
+                    "documents": documents,
+                    "top_n": len(documents),
+                },
+            )
+            response.raise_for_status()
+            payload = response.json()
+        return self._parse_rerank_scores(payload)
+
+    def _parse_rerank_scores(self, payload: dict[str, Any]) -> dict[int, float]:
+        raw_results = payload.get("results")
+        if not isinstance(raw_results, list):
+            raw_results = payload.get("data")
+        if not isinstance(raw_results, list):
+            raise ValueError("Rerank response missing results/data")
+
+        scores: dict[int, float] = {}
+        for fallback_index, item in enumerate(raw_results):
+            if not isinstance(item, dict):
+                continue
+            index = self._int_value(item.get("index"), default=fallback_index)
+            score = self._float_value(
+                item.get("relevance_score")
+                or item.get("score")
+                or item.get("rerank_score")
+            )
+            scores[index] = score
+        if not scores:
+            raise ValueError("Rerank response has no usable scores")
+        return scores
+
+    def _normalize_reranking_provider(self, knowledge: dict[str, Any]) -> str:
+        return self._string_value(
+            knowledge.get("rerankingProvider")
+            or knowledge.get("reranking_provider")
+            or knowledge.get("rerankProvider")
+            or knowledge.get("rerank_provider")
+            or "deterministic"
+        ).strip().lower()
+
+    def _is_local_url(self, value: str) -> bool:
+        normalized = value.lower()
+        return "://127.0.0.1" in normalized or "://localhost" in normalized or "://[::1]" in normalized
 
     def _apply_similarity_postprocessor(
         self,
@@ -783,6 +938,8 @@ class LlamaIndexRagAdapter:
             "score": item.get("score"),
             "rerank_score": item.get("rerank_score"),
             "lexical_score": item.get("lexical_score"),
+            "external_rerank_score": item.get("external_rerank_score"),
+            "rerank_model": item.get("rerank_model"),
             "similarity_cutoff": item.get("similarity_cutoff"),
             "retriever_provider": item.get("retriever_provider"),
             "retriever_score": item.get("retriever_score"),
