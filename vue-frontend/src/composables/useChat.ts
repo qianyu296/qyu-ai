@@ -558,6 +558,7 @@ export function useChat() {
   const isContextStatusLoading = ref(false)
   const isRetrievingKnowledge = ref(false)
   const selectedKnowledgeIds = ref<string[]>([])
+  const webSearchEnabled = ref(false)
   const settlingStreamIds = new Set<string>()
 
   const activeAssistantId = ref<string | null>(null)
@@ -1457,6 +1458,7 @@ export function useChat() {
         knowledge_ids: [...selectedKnowledgeIds.value],
       },
       filter_ids: [...selectedKnowledgeIds.value],
+      web_search_enabled: webSearchEnabled.value,
     }
 
     requestController.value = new AbortController()
@@ -1939,6 +1941,7 @@ export function useChat() {
     isContextStatusLoading,
     isRetrievingKnowledge,
     selectedKnowledgeIds,
+    webSearchEnabled,
     loadChat,
     loadMoreMessages,
     sendMessage,

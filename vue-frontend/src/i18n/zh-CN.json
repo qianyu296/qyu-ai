@@ -451,6 +451,7 @@
   "adminSettings.description": "按原版管理后台分组结构组织设置页面。",
   "adminSettings.loading": "正在加载管理配置...",
   "adminSettings.search": "搜索",
+  "adminSettings.upcoming.title": "即将推出",
   "adminSettings.unknownVersion": "未知版本",
   "adminSettings.documentation": "文档",
   "adminSettings.github": "GitHub",

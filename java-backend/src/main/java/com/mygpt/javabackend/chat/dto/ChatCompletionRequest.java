@@ -33,6 +33,7 @@ public class ChatCompletionRequest {
     private List<String> filterIds;
     private List<String> toolIds;
     private List<String> skillIds;
+    private Boolean webSearchEnabled;
     private String chatId;
     private String sessionId;
     private String folderId;

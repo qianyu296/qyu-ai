@@ -113,6 +113,7 @@ const isTestingEmbedding = ref(false)
 const loadError = ref('')
 const version = ref<VersionResponse | null>(null)
 const search = ref('')
+const showUpcomingSettings = ref(false)
 const form = ref<AdminConfig>(createDefaultConfig())
 const webhookUrl = ref('')
 const groups = ref<GroupOption[]>([])
@@ -565,6 +566,19 @@ const filteredTabs = computed(() => {
   ))
 })
 
+// 已实现 Tab 平铺展示；未实现 Tab 收进可折叠的“即将推出”分组，避免空白占位造成的半成品观感。
+const filteredImplementedTabs = computed(() => filteredTabs.value.filter((tab) => tab.implemented))
+const filteredUpcomingTabs = computed(() => filteredTabs.value.filter((tab) => !tab.implemented))
+const isUpcomingSettingsOpen = computed(() => (
+  showUpcomingSettings.value
+  || !selectedTabMeta.value.implemented
+  || Boolean(search.value.trim())
+))
+
+function toggleUpcomingSettings() {
+  showUpcomingSettings.value = !showUpcomingSettings.value
+}
+
 const selectedTab = computed(() => {
   const tab = props.tab || String(route.params.tab ?? 'general')
   return adminTabs.some((item) => item.id === tab) ? tab : 'general'
@@ -898,7 +912,7 @@ watch(
 
         <div class="flex gap-2 overflow-x-auto lg:flex-col lg:overflow-visible">
           <RouterLink
-            v-for="tab in filteredTabs"
+            v-for="tab in filteredImplementedTabs"
             :key="tab.id"
             :to="{ name: 'AdminSettings', params: { tab: tab.id }, query: route.query }"
             class="admin-settings-tab flex min-w-fit items-center justify-between gap-3 rounded-2xl px-3 py-2 text-left text-sm no-underline transition lg:w-full"
@@ -907,13 +921,52 @@ watch(
               : 'text-gray-900 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-900'"
           >
             <span>{{ t(tab.label) }}</span>
-            <span
-              v-if="!tab.implemented"
-              class="rounded-full border border-current px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] opacity-70"
-            >
-              {{ t('common.wip') }}
-            </span>
           </RouterLink>
+
+          <div v-if="filteredUpcomingTabs.length" class="min-w-fit lg:w-full">
+            <button
+              type="button"
+              class="flex w-full items-center justify-between gap-2 rounded-2xl px-3 py-2 text-left text-sm text-gray-500 transition hover:bg-gray-50 hover:text-gray-800 dark:text-gray-500 dark:hover:bg-gray-900 dark:hover:text-gray-200"
+              :aria-expanded="isUpcomingSettingsOpen"
+              @click="toggleUpcomingSettings"
+            >
+              <span class="flex min-w-0 items-center gap-2">
+                <svg viewBox="0 0 24 24" fill="none" class="h-[18px] w-[18px] shrink-0" stroke="currentColor" stroke-width="1.8">
+                  <path d="M12 6.75v5.25l3.25 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span class="truncate">{{ t('adminSettings.upcoming.title') }}</span>
+              </span>
+              <svg
+                viewBox="0 0 20 20"
+                fill="none"
+                class="h-4 w-4 shrink-0 transition-transform"
+                :class="isUpcomingSettingsOpen ? 'rotate-180' : ''"
+                stroke="currentColor"
+                stroke-width="1.8"
+              >
+                <path d="m5.5 8 4.5 4.5L14.5 8" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+
+            <div
+              v-if="isUpcomingSettingsOpen"
+              class="mt-1 space-y-1 rounded-2xl border border-dashed border-gray-200 bg-gray-50/70 p-1 dark:border-gray-800 dark:bg-gray-950/70"
+            >
+              <RouterLink
+                v-for="tab in filteredUpcomingTabs"
+                :key="tab.id"
+                :to="{ name: 'AdminSettings', params: { tab: tab.id }, query: route.query }"
+                class="admin-settings-tab flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-sm text-gray-500 no-underline transition hover:bg-white hover:text-gray-800 dark:text-gray-500 dark:hover:bg-gray-900 dark:hover:text-gray-200"
+                :class="selectedTab === tab.id ? 'bg-white text-gray-900 shadow-sm dark:bg-gray-900 dark:text-gray-100' : ''"
+              >
+                <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-gray-300 dark:bg-gray-700"></span>
+                <span class="min-w-0 flex-1 truncate">{{ t(tab.label) }}</span>
+                <span class="rounded-full bg-gray-200 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-gray-600 dark:bg-gray-800 dark:text-gray-400">
+                  {{ t('common.wip') }}
+                </span>
+              </RouterLink>
+            </div>
+          </div>
         </div>
         </aside>
 

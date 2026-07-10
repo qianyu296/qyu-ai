@@ -268,6 +268,7 @@ export interface ChatCompletionRequest {
   skill_ids?: string[]
   terminal_id?: string | null
   tool_servers?: unknown[]
+  web_search_enabled?: boolean
   features?: Record<string, unknown>
   variables?: Record<string, string>
   model_item?: unknown

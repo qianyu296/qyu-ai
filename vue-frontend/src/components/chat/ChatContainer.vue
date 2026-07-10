@@ -35,6 +35,7 @@ const {
   isRetrievingKnowledge,
   isContextStatusLoading,
   selectedKnowledgeIds,
+  webSearchEnabled,
   loadChat,
   loadMoreMessages,
   sendMessage,
@@ -204,6 +205,7 @@ onBeforeUnmount(() => {
 
       <MessageInput
         v-model:model="selectedModel"
+        v-model:webSearchEnabled="webSearchEnabled"
         :is-generating="isGenerating"
         :attachment-count="currentChat?.files.length ?? 0"
         :files="currentChat?.files ?? []"

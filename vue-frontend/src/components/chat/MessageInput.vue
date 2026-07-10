@@ -12,6 +12,10 @@ const model = defineModel<Model | null>('model', {
   default: null,
 })
 
+const webSearchEnabled = defineModel<boolean>('webSearchEnabled', {
+  default: false,
+})
+
 const props = defineProps<{
   isGenerating: boolean
   attachmentCount?: number
@@ -663,6 +667,29 @@ onMounted(() => {
               @upload="emit('upload', $event)"
               @error="emit('uploadError', $event)"
             />
+            <div class="h-4 w-px bg-gray-200 dark:bg-gray-800"></div>
+            <button
+              type="button"
+              class="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-60"
+              :class="webSearchEnabled
+                ? 'border-blue-200 bg-blue-50 text-blue-700 shadow-sm hover:border-blue-300 dark:border-blue-900/70 dark:bg-blue-950/45 dark:text-blue-200 dark:hover:border-blue-800'
+                : 'border-gray-200 bg-white text-gray-500 hover:border-gray-300 hover:text-gray-800 dark:border-gray-800 dark:bg-gray-950 dark:text-gray-400 dark:hover:border-gray-700 dark:hover:text-gray-100'"
+              :aria-pressed="webSearchEnabled"
+              :aria-label="webSearchEnabled ? 'Disable web search' : 'Enable web search'"
+              :title="webSearchEnabled ? '联网搜索已开启' : '开启后本轮可使用联网搜索'"
+              :disabled="isGenerating"
+              @click="webSearchEnabled = !webSearchEnabled"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 3.75a8.25 8.25 0 1 0 0 16.5 8.25 8.25 0 0 0 0-16.5Z" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 12h16.5M12 3.75c2.1 2.24 3.15 4.99 3.15 8.25S14.1 18.01 12 20.25C9.9 18.01 8.85 15.26 8.85 12S9.9 5.99 12 3.75Z" />
+              </svg>
+              <span class="hidden sm:inline">联网搜索</span>
+              <span
+                class="h-1.5 w-1.5 rounded-full"
+                :class="webSearchEnabled ? 'bg-blue-600 dark:bg-blue-300' : 'bg-gray-300 dark:bg-gray-700'"
+              ></span>
+            </button>
             <div class="h-4 w-px bg-gray-200 dark:bg-gray-800"></div>
             <div class="min-w-0">
               <ModelSelector v-model="model" compact />

@@ -451,6 +451,7 @@
   "adminSettings.description": "Organize the settings page using the original admin console grouping structure.",
   "adminSettings.loading": "Loading admin configuration...",
   "adminSettings.search": "Search",
+  "adminSettings.upcoming.title": "Coming Soon",
   "adminSettings.unknownVersion": "Unknown version",
   "adminSettings.documentation": "Documentation",
   "adminSettings.github": "GitHub",

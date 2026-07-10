@@ -409,8 +409,9 @@ public class PythonAiGatewayChatModelClient implements ChatModelClient {
         }
         resolvePythonUpstreamConnection(params, payload);
         attachUpstreamFailover(request, params, payload, stream);
-        attachRuntimeMcpConfig(payload, userId);
-        attachWebSearchConfig(payload);
+        boolean webSearchEnabled = Boolean.TRUE.equals(request.getWebSearchEnabled());
+        attachRuntimeMcpConfig(payload, userId, webSearchEnabled);
+        attachWebSearchConfig(payload, webSearchEnabled);
         if (request.getStreamOptions() != null && !request.getStreamOptions().isEmpty()) {
             payload.put("stream_options", request.getStreamOptions());
         }
@@ -420,18 +421,18 @@ public class PythonAiGatewayChatModelClient implements ChatModelClient {
     /**
      * 将数据库里的 MCP 服务配置内联到本次请求，让 Python 网关按请求实时生效。
      */
-    private void attachRuntimeMcpConfig(Map<String, Object> payload, String userId) {
+    private void attachRuntimeMcpConfig(Map<String, Object> payload, String userId, boolean webSearchEnabled) {
         if (!properties.isMcpAgentEnabled() || mcpService == null) {
             return;
         }
-        payload.put("mcp_config", buildRuntimeMcpConfig(userId));
+        payload.put("mcp_config", buildRuntimeMcpConfig(userId, webSearchEnabled));
     }
 
     /**
      * 将管理员端默认 Web 搜索配置随聊天请求转发给 Python，由 Python 在工具循环中按需调用。
      */
-    private void attachWebSearchConfig(Map<String, Object> payload) {
-        if (!properties.isWebSearchEnabled()) {
+    private void attachWebSearchConfig(Map<String, Object> payload, boolean webSearchEnabled) {
+        if (!webSearchEnabled || !properties.isWebSearchEnabled()) {
             return;
         }
         Map<String, Object> webSearchConfig = properties.getWebSearchConfig();
@@ -509,7 +510,7 @@ public class PythonAiGatewayChatModelClient implements ChatModelClient {
     /**
      * 转成 Python MCP Agent 兼容的 mcp_config.json 结构。
      */
-    private Map<String, Object> buildRuntimeMcpConfig(String userId) {
+    private Map<String, Object> buildRuntimeMcpConfig(String userId, boolean webSearchEnabled) {
         Map<String, Object> mcpServers = new LinkedHashMap<>();
         Set<String> usedKeys = new HashSet<>();
         List<McpServerItem> gatewayServers = mcpService.listEnabledServersForGateway(userId);
@@ -529,11 +530,11 @@ public class PythonAiGatewayChatModelClient implements ChatModelClient {
                     skippedImageGenerationTools += imageToolCount;
                 }
             }
-            if (!hasAllowedMcpTools(server, imageGenerationAllowed)) {
+            if (!hasAllowedMcpTools(server, imageGenerationAllowed, webSearchEnabled)) {
                 skippedServerIds.add(server.getId());
                 continue;
             }
-            mcpServers.put(toPythonMcpServerKey(server, usedKeys), toPythonMcpServerConfig(server, imageGenerationAllowed));
+            mcpServers.put(toPythonMcpServerKey(server, usedKeys), toPythonMcpServerConfig(server, imageGenerationAllowed, webSearchEnabled));
         }
         log.info(
                 "Python AI 网关 MCP 配置: userId={}, enabledInstalledServers={}, attachedServers={}, imageGenerationAllowed={}, serverKeys={}, serverIds={}, skippedServers={}",
@@ -578,7 +579,7 @@ public class PythonAiGatewayChatModelClient implements ChatModelClient {
     /**
      * 当前数据库只维护远程 MCP 连接，这里转为 Python 侧支持的 HTTP/SSE 配置格式。
      */
-    private Map<String, Object> toPythonMcpServerConfig(McpServerItem server, boolean imageGenerationAllowed) {
+    private Map<String, Object> toPythonMcpServerConfig(McpServerItem server, boolean imageGenerationAllowed, boolean webSearchEnabled) {
         Map<String, Object> config = new LinkedHashMap<>();
         String transport = StringUtils.hasText(server.getTransport()) ? server.getTransport().trim() : "streamable_http";
         config.put("transport", "http".equalsIgnoreCase(transport) ? "streamable_http" : transport);
@@ -597,7 +598,7 @@ public class PythonAiGatewayChatModelClient implements ChatModelClient {
         if (server.getTimeoutSeconds() != null && server.getTimeoutSeconds() > 0) {
             config.put("timeout_seconds", server.getTimeoutSeconds());
         }
-        List<Map<String, Object>> toolMetadata = allowedToolMetadata(server, imageGenerationAllowed);
+        List<Map<String, Object>> toolMetadata = allowedToolMetadata(server, imageGenerationAllowed, webSearchEnabled);
         if (!toolMetadata.isEmpty()) {
             config.put("tools", toolMetadata);
         }
@@ -608,28 +609,74 @@ public class PythonAiGatewayChatModelClient implements ChatModelClient {
      * 普通会员无图像权益时，优先从 Java 侧减少下发给 Python 的生成类工具。
      * Python Agent 仍会按实际工具 capability 再兜底过滤，避免依赖单一命名规则。
      */
-    private boolean hasAllowedMcpTools(McpServerItem server, boolean imageGenerationAllowed) {
-        if (imageGenerationAllowed) {
-            return true;
-        }
+    private boolean hasAllowedMcpTools(McpServerItem server, boolean imageGenerationAllowed, boolean webSearchEnabled) {
         List<Map<String, Object>> metadata = server.getToolMetadata();
         if (metadata == null || metadata.isEmpty()) {
-            return !looksLikeImageGenerationText(server.getName()) && !looksLikeImageGenerationText(server.getId());
+            if (!webSearchEnabled && looksLikeWebSearchServer(server)) {
+                return false;
+            }
+            return imageGenerationAllowed || (!looksLikeImageGenerationText(server.getName()) && !looksLikeImageGenerationText(server.getId()));
         }
-        return metadata.stream().anyMatch(item -> !isImageGenerationToolMetadata(item));
+        return metadata.stream().anyMatch(item ->
+                (imageGenerationAllowed || !isImageGenerationToolMetadata(item))
+                        && (webSearchEnabled || !isWebSearchToolMetadata(item))
+        );
     }
 
-    private List<Map<String, Object>> allowedToolMetadata(McpServerItem server, boolean imageGenerationAllowed) {
+    private List<Map<String, Object>> allowedToolMetadata(McpServerItem server, boolean imageGenerationAllowed, boolean webSearchEnabled) {
         List<Map<String, Object>> metadata = server.getToolMetadata();
         if (metadata == null || metadata.isEmpty()) {
             return List.of();
         }
-        if (imageGenerationAllowed) {
+        if (imageGenerationAllowed && webSearchEnabled) {
             return metadata;
         }
         return metadata.stream()
-                .filter(item -> !isImageGenerationToolMetadata(item))
+                .filter(item -> imageGenerationAllowed || !isImageGenerationToolMetadata(item))
+                .filter(item -> webSearchEnabled || !isWebSearchToolMetadata(item))
                 .toList();
+    }
+
+    private boolean isWebSearchToolMetadata(Map<String, Object> metadata) {
+        if (metadata == null || metadata.isEmpty()) {
+            return false;
+        }
+        return looksLikeWebSearchText(firstString(metadata, "capability"))
+                || looksLikeWebSearchText(firstString(metadata, "name"))
+                || looksLikeWebSearchText(firstString(metadata, "description"))
+                || looksLikeWebSearchText(firstNestedString(metadata, "metadata", "category", "description", "source"))
+                || looksLikeWebSearchText(firstNestedString(metadata, "task", "capability", "resultCapability", "result_capability"));
+    }
+
+    private boolean looksLikeWebSearchServer(McpServerItem server) {
+        return looksLikeWebSearchText(server.getName())
+                || looksLikeWebSearchText(server.getId())
+                || looksLikeWebSearchText(server.getBaseUrl());
+    }
+
+    private boolean looksLikeWebSearchText(String value) {
+        if (!StringUtils.hasText(value)) {
+            return false;
+        }
+        String normalized = value.toLowerCase();
+        String compact = normalized.replaceAll("[^a-z0-9\\u4e00-\\u9fa5]+", "");
+        return normalized.contains("web.search")
+                || normalized.contains("web.fetch")
+                || normalized.contains("search")
+                || normalized.contains("browser")
+                || normalized.contains("crawl")
+                || normalized.contains("tavily")
+                || normalized.contains("searx")
+                || normalized.contains("serp")
+                || normalized.contains("brave")
+                || normalized.contains("bing")
+                || normalized.contains("google")
+                || normalized.contains("duckduckgo")
+                || normalized.contains("exa")
+                || compact.contains("联网")
+                || compact.contains("搜索")
+                || compact.contains("检索")
+                || compact.contains("网页");
     }
 
     /**
@@ -699,6 +746,7 @@ public class PythonAiGatewayChatModelClient implements ChatModelClient {
         putIfNotEmpty(payload, "filter_ids", request.getFilterIds());
         putIfNotEmpty(payload, "tool_ids", request.getToolIds());
         putIfNotEmpty(payload, "skill_ids", request.getSkillIds());
+        putIfNotEmpty(payload, "web_search_enabled", request.getWebSearchEnabled());
         putIfNotEmpty(payload, "chat_id", request.getChatId());
         putIfNotEmpty(payload, "session_id", request.getSessionId());
         putIfNotEmpty(payload, "folder_id", request.getFolderId());
